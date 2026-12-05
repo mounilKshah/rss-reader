@@ -1,0 +1,24 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .reader-prose {
+    @apply text-slate-800 dark:text-slate-200 leading-relaxed text-[1.0625rem];
+  }
+
+  .reader-prose h1,
+  .reader-prose h2,
+  .reader-prose h3,
+  .reader-prose h4 {
+    @apply font-semibold tracking-tight text-slate-950 dark:text-slate-50 mt-7 mb-3;
+  }
+
+  .reader-prose p {
+    @apply my-4;
+  }
+
+  .reader-prose a {
+    @apply text-amber-700 dark:text-amber-400 underline underline-offset-2;
+  }
+}

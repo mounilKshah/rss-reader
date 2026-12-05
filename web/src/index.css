@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .reader-prose {
+    @apply text-slate-800 dark:text-slate-200 leading-relaxed text-[1.0625rem];
+  }
+
+  .reader-prose h1,
+  .reader-prose h2,
+  .reader-prose h3,
+  .reader-prose h4 {
+    @apply font-semibold tracking-tight text-slate-950 dark:text-slate-50 mt-7 mb-3;
+  }
+
+  .reader-prose h1 {
+    @apply text-2xl;
+  }
+
+  .reader-prose h2 {
+    @apply text-xl;
+  }
+
+  .reader-prose h3 {
+    @apply text-lg;
+  }
+
+  .reader-prose p {
+    @apply my-4;
+  }
+
+  .reader-prose a {
+    @apply text-amber-700 dark:text-amber-400 underline underline-offset-2 decoration-amber-500/50 hover:decoration-amber-500;
+  }
+
+  .reader-prose ul {
+    @apply list-disc pl-6 my-4 space-y-1.5;
+  }
+
+  .reader-prose ol {
+    @apply list-decimal pl-6 my-4 space-y-1.5;
+  }
+
+  .reader-prose blockquote {
+    @apply border-l-4 border-amber-500/70 pl-4 italic text-slate-600 dark:text-slate-300 my-5;
+  }
+
+  .reader-prose pre {
+    @apply bg-slate-900 text-slate-100 dark:bg-slate-900/90 rounded-lg p-4 overflow-x-auto my-5 text-sm leading-normal;
+  }
+
+  .reader-prose code {
+    @apply font-mono text-sm bg-slate-200/70 dark:bg-slate-800 px-1.5 py-0.5 rounded;
+  }
+
+  .reader-prose pre code {
+    @apply bg-transparent p-0 rounded-none text-inherit;
+  }
+
+  .reader-prose img,
+  .reader-prose video,
+  .reader-prose figure {
+    @apply my-5 max-w-full h-auto rounded-lg;
+  }
+
+  .reader-prose figcaption {
+    @apply text-xs text-slate-500 dark:text-slate-400 mt-2 text-center;
+  }
+
+  .reader-prose hr {
+    @apply my-8 border-slate-200 dark:border-slate-800;
+  }
+
+  .reader-prose table {
+    @apply w-full border-collapse my-5 text-sm overflow-x-auto block;
+  }
+
+  .reader-prose th,
+  .reader-prose td {
+    @apply border border-slate-200 dark:border-slate-700 px-3 py-2 text-left;
+  }
+
+  .reader-prose th {
+    @apply bg-slate-100 dark:bg-slate-800 font-semibold;
+  }
+}

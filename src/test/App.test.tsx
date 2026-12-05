@@ -1,0 +1,260 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '../App';
+import { getPlatformAdapter, resetPlatformAdapterForTests } from '../platform';
+import { useRssStore } from '../store/useRssStore';
+
+const SAMPLE_RSS = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Engineering Blog</title>
+    <link>https://example.com</link>
+    <item>
+      <title>Building Local-First Apps</title>
+      <link>https://example.com/local-first</link>
+      <guid>local-first-1</guid>
+      <pubDate>Thu, 04 Dec 2026 12:00:00 GMT</pubDate>
+      <description><![CDATA[<p>${'Local-first software keeps user data on local storage and syncs cleanly without central servers. '.repeat(6)}</p><script>window.xss=true</script>]]></description>
+    </item>
+  </channel>
+</rss>`;
+
+describe('App Milestone 2 Reader, Feeds & State Flow', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useRssStore.getState().reset();
+    resetPlatformAdapterForTests();
+  });
+
+  it('subscribes to a feed, renders Inbox, opens sanitized Reader View, and persists state events', async () => {
+    const adapter = getPlatformAdapter();
+    vi.spyOn(adapter, 'httpGet').mockResolvedValue({
+      status: 200,
+      body: SAMPLE_RSS,
+      headers: {},
+    });
+
+    render(<App />);
+
+    // Starts in Inbox with empty-state CTA to Manage Feeds
+    await waitFor(() => {
+      expect(screen.getByText('No feeds subscribed yet')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Feeds' }));
+
+    // Diagnostics roundtrip check is still accessible in Feeds Manager
+    fireEvent.click(screen.getByRole('button', { name: /Folder Roundtrip Diagnostics/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run File Roundtrip Test' }));
+    await waitFor(() => {
+      expect(screen.getByText('All filesystem checks passed')).toBeInTheDocument();
+    });
+    expect(screen.getByText('0 sync conflicts')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Compact State Log' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Prune Expired (>90d)' })).toBeInTheDocument();
+
+    // Subscribe to RSS feed
+    const input = screen.getByLabelText('Feed URL');
+    fireEvent.change(input, { target: { value: 'https://example.com/rss.xml' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Feed' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Subscribed to Test Engineering Blog/)).toBeInTheDocument();
+    });
+
+    // Navigate to Inbox and see the fetched article
+    fireEvent.click(screen.getByRole('button', { name: /Inbox/ }));
+    expect(screen.getByText('Building Local-First Apps')).toBeInTheDocument();
+
+    // Open Reader View
+    fireEvent.click(screen.getByText('Building Local-First Apps'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('reader-content')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Local-first software keeps user data/)).toBeInTheDocument();
+    expect(document.querySelector('script')).toBeNull();
+
+    // Toggle Save and Archive from Reader View bottom action bar
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
+
+    await waitFor(async () => {
+      const log = await adapter.readTextFile('state/mac.ndjson');
+      expect(log).toContain('"isSaved":true');
+      expect(log).toContain('"isArchived":true');
+    });
+
+    // Return to list; article should no longer be in Inbox, should appear in Saved and Archived
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    expect(screen.getByText('Inbox zero')).toBeInTheDocument();
+
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: /Saved/ }));
+    expect(screen.getByText('Building Local-First Apps')).toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /Archived/ }));
+    expect(screen.getByText('Building Local-First Apps')).toBeInTheDocument();
+  });
+
+  it('renders In Progress sorted by state.updatedAt DESC and composes Source/Author FilterBar across views', async () => {
+    const adapter = getPlatformAdapter();
+    vi.spyOn(adapter, 'httpGet').mockResolvedValue({
+      status: 304,
+      body: '',
+      headers: {},
+    });
+    await adapter.writeTextFile(
+      'feeds.json',
+      JSON.stringify([
+        {
+          id: 'f1',
+          url: 'https://arpitbhayani.me/rss.xml',
+          title: 'Arpit Bhayani',
+          lastPolledAt: 1000,
+        },
+        {
+          id: 'f2',
+          url: 'https://tdd.cat/rss.xml',
+          title: 'TDD Cat',
+          lastPolledAt: 1000,
+        },
+      ])
+    );
+
+    const makeArticle = (
+      id: string,
+      feedId: string,
+      title: string,
+      publishedAt: number,
+      author?: string
+    ) =>
+      adapter.writeTextFile(
+        `articles/${id}.json`,
+        JSON.stringify({
+          id,
+          feedId,
+          guid: id,
+          url: `https://example.com/${id}`,
+          title,
+          author,
+          summary: `${title} summary`,
+          contentHtml: `<p>${title} body</p>`,
+          publishedAt,
+          fetchedAt: publishedAt,
+        })
+      );
+
+    await Promise.all([
+      makeArticle('a-old-pub-recent-read', 'f1', 'Older Pub More Recent Read', 1000, 'Alice'),
+      makeArticle('a-new-pub-older-read', 'f2', 'Newer Pub Older Read', 5000, 'noreply@substack.com (Bob)'),
+      makeArticle('a-finished', 'f1', 'Already Finished', 6000, 'Alice'),
+      makeArticle('a-unread', 'f2', 'Completely Unread', 7000, 'Bob'),
+    ]);
+
+    await adapter.writeTextFile(
+      'state/mac.ndjson',
+      [
+        JSON.stringify({ articleId: 'a-old-pub-recent-read', feedId: 'f1', readPercentage: 42, isSaved: true, ts: 9000 }),
+        JSON.stringify({ articleId: 'a-new-pub-older-read', feedId: 'f2', readPercentage: 25, ts: 4000 }),
+        JSON.stringify({ articleId: 'a-finished', feedId: 'f1', readPercentage: 95, ts: 9500 }),
+      ].join('\n') + '\n'
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Older Pub More Recent Read')).toBeInTheDocument();
+    });
+
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const inProgressTab = within(nav).getByRole('button', { name: /In Progress/ });
+    expect(within(inProgressTab).getByText('2')).toBeInTheDocument();
+
+    fireEvent.click(inProgressTab);
+
+    // Only the 2 partially read articles appear, sorted by state.updatedAt DESC
+    const headings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+    expect(headings).toEqual(['Older Pub More Recent Read', 'Newer Pub Older Read']);
+    expect(screen.getByText('42%')).toBeInTheDocument();
+    expect(screen.queryByText('Already Finished')).not.toBeInTheDocument();
+    expect(screen.queryByText('Completely Unread')).not.toBeInTheDocument();
+
+    // Saved article that is partially read also appears in Saved (orthogonal)
+    fireEvent.click(within(nav).getByRole('button', { name: /Saved/ }));
+    expect(screen.getByText('Older Pub More Recent Read')).toBeInTheDocument();
+
+    // Back to Inbox: test Source + Author FilterBar & clickable card facets
+    fireEvent.click(within(nav).getByRole('button', { name: /Inbox/ }));
+
+    // Click normalized author 'Bob' directly on an ArticleCard
+    fireEvent.click(screen.getAllByRole('button', { name: 'Bob' })[0]);
+    expect(screen.getByText('Author: Bob')).toBeInTheDocument();
+    expect(screen.getByText('Newer Pub Older Read')).toBeInTheDocument();
+    expect(screen.getByText('Completely Unread')).toBeInTheDocument();
+    expect(screen.queryByText('Already Finished')).not.toBeInTheDocument();
+
+    // Clear all resets back to full Inbox
+    fireEvent.click(screen.getByRole('button', { name: /Clear all/i }));
+    expect(screen.getByText('Already Finished')).toBeInTheDocument();
+
+    // Use Source dropdown multi-select
+    fireEvent.click(screen.getByRole('button', { name: /Source/i }));
+    const sourceDialog = screen.getByRole('dialog', { name: 'Filter by source' });
+    fireEvent.click(within(sourceDialog).getByLabelText(/Arpit Bhayani/i));
+    expect(screen.getByText('Already Finished')).toBeInTheDocument();
+    expect(screen.queryByText('Completely Unread')).not.toBeInTheDocument();
+  });
+
+  it('saves a standalone article URL from Feeds Manager into Saved and Inbox with Saved Links filtering', async () => {
+    const adapter = getPlatformAdapter();
+    vi.spyOn(adapter, 'httpGet').mockResolvedValue({
+      status: 200,
+      body: `<!doctype html>
+        <html>
+          <head>
+            <title>Standalone Web Essay</title>
+            <meta property="og:site_name" content="Independent Blog" />
+            <meta name="author" content="Grace Hopper" />
+          </head>
+          <body>
+            <article>
+              <h1>Standalone Web Essay</h1>
+              <p>${'Reading standalone web essays offline alongside RSS feeds keeps everything in one Syncthing folder. '.repeat(6)}</p>
+            </article>
+          </body>
+        </html>`,
+      headers: { 'content-type': 'text/html' },
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No feeds subscribed yet')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Feeds' }));
+
+    const articleInput = screen.getByLabelText('Article URL');
+    fireEvent.change(articleInput, { target: { value: 'https://independent.example/essay' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Article' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Saved article: "Standalone Web Essay"/)).toBeInTheDocument();
+    });
+
+    // Appears in Saved and Inbox
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: /Saved/ }));
+    expect(screen.getByText('Standalone Web Essay')).toBeInTheDocument();
+    expect(screen.getByText('Independent Blog')).toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /Inbox/ }));
+    expect(screen.getByText('Standalone Web Essay')).toBeInTheDocument();
+
+    // FilterBar includes "Saved Links" for manual articles
+    fireEvent.click(screen.getByRole('button', { name: /Source/i }));
+    const sourceDialog = screen.getByRole('dialog', { name: 'Filter by source' });
+    expect(within(sourceDialog).getByLabelText(/Saved Links/i)).toBeInTheDocument();
+  });
+});

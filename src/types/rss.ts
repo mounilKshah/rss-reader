@@ -1,0 +1,63 @@
+import type { FeedItem, ItemType, PdfDocument, PdfPosition, ReadingState } from './reading';
+
+export type { FeedItem, ItemType, PdfDocument, PdfPosition, ReadingState };
+
+export interface Feed {
+  id: string;           // SHA-256(normalizedUrl)[:16]
+  url: string;
+  title: string;
+  siteUrl?: string;
+  etag?: string;        // Conditional GET
+  lastModified?: string;
+  lastPolledAt: number; // Epoch ms
+}
+
+export interface Article {
+  id: string;           // SHA-256(feedId + ":" + (guid || normalizedUrl))[:16]
+  feedId: string;       // Feed ID from feeds.json, or "manual" for standalone saved URLs
+  sourceName?: string;  // Publication/site name (e.g., Readability siteName or hostname for manual links)
+  guid: string;
+  url: string;
+  title: string;
+  author?: string;      // Normalized author name (email wrappers stripped)
+  summary: string;      // Plaintext snippet (~500 chars)
+  contentHtml: string;  // Full RSS content or Readability-extracted HTML
+  publishedAt: number;  // Epoch ms (defaults to fetchedAt for manual URLs if absent)
+  fetchedAt: number;    // Epoch ms
+}
+
+export type StateEvent = {
+  itemId?: string;
+  itemType?: ItemType;
+  articleId?: string;
+  feedId?: string;
+  readPercentage?: number;    // 0–100
+  pdfPosition?: PdfPosition;
+  isSaved?: boolean;
+  isArchived?: boolean;
+  isNotInterested?: boolean;
+  isDeleted?: boolean;
+  ts: number;                 // Epoch ms
+  // Optional per-field timestamps emitted during log compaction to preserve exact LWW semantics
+  isSavedTs?: number;
+  isArchivedTs?: number;
+  isNotInterestedTs?: number;
+  isDeletedTs?: number;
+  readPercentageTs?: number;
+  pdfPositionTs?: number;
+} & ({ itemId: string } | { articleId: string });
+
+export type ArticleState = ReadingState;
+
+export interface Cluster {
+  id: string;
+  label: string;            // Concise topic label (c-TF-IDF keyphrases, or medoid title fallback)
+  articleIds: string[];     // Members (length >= 2)
+  keywords?: string[];      // Top c-TF-IDF topic keywords
+  medoidTitle?: string;     // Representative medoid article title
+}
+
+export interface ClusterFile {
+  updatedAt: number;
+  clusters: Cluster[];
+}
