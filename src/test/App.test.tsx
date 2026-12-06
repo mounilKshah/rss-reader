@@ -1,5 +1,29 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const capMocks = vi.hoisted(() => ({
+  isNativePlatform: vi.fn(() => false),
+  addListener: vi.fn(),
+}));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@capacitor/core')>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: capMocks.isNativePlatform,
+    },
+  };
+});
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: capMocks.addListener,
+    exitApp: vi.fn(),
+  },
+}));
+
 import App from '../App';
 import { getPlatformAdapter, resetPlatformAdapterForTests } from '../platform';
 import { useRssStore } from '../store/useRssStore';
@@ -20,10 +44,19 @@ const SAMPLE_RSS = `<?xml version="1.0" encoding="UTF-8"?>
 </rss>`;
 
 describe('App Milestone 2 Reader, Feeds & State Flow', () => {
+  const originalScrollTo = window.scrollTo;
+
   beforeEach(() => {
     localStorage.clear();
     useRssStore.getState().reset();
     resetPlatformAdapterForTests();
+  });
+
+  afterEach(() => {
+    window.scrollTo = originalScrollTo;
+    capMocks.isNativePlatform.mockReturnValue(false);
+    capMocks.addListener.mockReset();
+    vi.restoreAllMocks();
   });
 
   it('subscribes to a feed, renders Inbox, opens sanitized Reader View, and persists state events', async () => {
@@ -256,5 +289,136 @@ describe('App Milestone 2 Reader, Feeds & State Flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /Source/i }));
     const sourceDialog = screen.getByRole('dialog', { name: 'Filter by source' });
     expect(within(sourceDialog).getByLabelText(/Saved Links/i)).toBeInTheDocument();
+  });
+
+  it('scrolls to top upon exiting ReaderView across all nav pills, topic pill, and Android hardware back', async () => {
+    const adapter = getPlatformAdapter();
+    vi.spyOn(adapter, 'httpGet').mockResolvedValue({ status: 304, body: '', headers: {} });
+
+    await adapter.writeTextFile(
+      'feeds.json',
+      JSON.stringify([
+        { id: 'f1', url: 'https://example.com/rss.xml', title: 'Example Feed', lastPolledAt: 1000 },
+      ])
+    );
+
+    const writeArticle = (id: string, title: string, publishedAt: number) =>
+      adapter.writeTextFile(
+        `articles/${id}.json`,
+        JSON.stringify({
+          id,
+          feedId: 'f1',
+          guid: id,
+          url: `https://example.com/${id}`,
+          title,
+          summary: `${title} summary`,
+          contentHtml: `<p>${title} body content.</p>`,
+          publishedAt,
+          fetchedAt: publishedAt,
+        })
+      );
+
+    await Promise.all([
+      writeArticle('art-inbox', 'Inbox Scroll Article', 3000),
+      writeArticle('art-archived', 'Archived Scroll Article', 2000),
+    ]);
+
+    await adapter.writeTextFile(
+      'state/mac.ndjson',
+      [
+        JSON.stringify({ articleId: 'art-inbox', feedId: 'f1', readPercentage: 35, isSaved: true, ts: 5000 }),
+        JSON.stringify({ articleId: 'art-archived', feedId: 'f1', isArchived: true, ts: 4000 }),
+      ].join('\n') + '\n'
+    );
+
+    await adapter.writeTextFile(
+      'clusters.json',
+      JSON.stringify({
+        updatedAt: 5000,
+        clusters: [
+          {
+            id: 'topic-systems',
+            label: 'Systems Design',
+            keywords: ['systems'],
+            articleIds: ['art-inbox', 'art-archived'],
+          },
+        ],
+      })
+    );
+
+    let backButtonCallback: (() => void) | null = null;
+    capMocks.isNativePlatform.mockReturnValue(true);
+    capMocks.addListener.mockImplementation(((event: string, cb: () => void) => {
+      if (event === 'backButton') {
+        backButtonCallback = cb;
+      }
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) });
+    }) as typeof capMocks.addListener);
+
+    const scrollToSpy = vi.fn();
+    window.scrollTo = scrollToSpy;
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Inbox Scroll Article')).toBeInTheDocument();
+    });
+
+    const simulateReadingScrollAndVerifyTopOnExit = async (
+      tabMatcher: RegExp,
+      articleTitle: string,
+      exitAction: () => void
+    ) => {
+      const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+      fireEvent.click(within(nav).getByRole('button', { name: tabMatcher }));
+      expect(screen.getByText(articleTitle)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText(articleTitle));
+      await waitFor(() => {
+        expect(screen.getByTestId('reader-content')).toBeInTheDocument();
+      });
+
+      scrollToSpy.mockClear();
+      document.documentElement.scrollTop = 1400;
+      document.body.scrollTop = 1400;
+
+      exitAction();
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('reader-content')).not.toBeInTheDocument();
+      });
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'instant' });
+      expect(document.documentElement.scrollTop).toBe(0);
+      expect(document.body.scrollTop).toBe(0);
+    };
+
+    // 1. Inbox -> Back button
+    await simulateReadingScrollAndVerifyTopOnExit(/Inbox/, 'Inbox Scroll Article', () => {
+      fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    });
+
+    // 2. In Progress -> Escape key
+    await simulateReadingScrollAndVerifyTopOnExit(/In Progress/, 'Inbox Scroll Article', () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+
+    // 3. Saved -> Android hardware back button
+    await simulateReadingScrollAndVerifyTopOnExit(/Saved/, 'Inbox Scroll Article', () => {
+      expect(backButtonCallback).not.toBeNull();
+      act(() => {
+        backButtonCallback?.();
+      });
+    });
+
+    // 4. Archived -> Back button
+    await simulateReadingScrollAndVerifyTopOnExit(/Archived/, 'Archived Scroll Article', () => {
+      fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    });
+
+    // 5. Exiting via topic pill inside ReaderView
+    await simulateReadingScrollAndVerifyTopOnExit(/Inbox/, 'Inbox Scroll Article', () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Systems Design' }));
+    });
+    expect(screen.getByText('Topic: Systems Design')).toBeInTheDocument();
   });
 });

@@ -19,6 +19,7 @@ const coreMocks = vi.hoisted(() => ({
 
 const dialogMocks = vi.hoisted(() => ({
   open: vi.fn(),
+  save: vi.fn(),
 }));
 
 const pathMocks = vi.hoisted(() => ({
@@ -206,5 +207,38 @@ describe('TauriPlatformAdapter', () => {
       destDir: '/Users/tester/Sync/rss-sync/pdfs',
     });
     expect(imported?.relativePath).toBe('pdfs/book.pdf');
+  });
+
+  it('exports and picks OPML text files via native Tauri dialogs', async () => {
+    const adapter = new TauriPlatformAdapter('/Users/tester/Sync/rss-sync');
+
+    dialogMocks.save.mockResolvedValueOnce('/Users/tester/Desktop/subscriptions.opml');
+    const exported = await adapter.exportTextFile(
+      'subscriptions-2026-12-06.opml',
+      '<opml version="2.0"><body /></opml>',
+      'text/xml'
+    );
+    expect(dialogMocks.save).toHaveBeenCalledWith({
+      defaultPath: 'subscriptions-2026-12-06.opml',
+      filters: [{ name: 'OPML', extensions: ['opml', 'xml'] }],
+    });
+    expect(fsMocks.writeTextFile).toHaveBeenCalledWith(
+      '/Users/tester/Desktop/subscriptions.opml',
+      '<opml version="2.0"><body /></opml>'
+    );
+    expect(exported).toEqual({ savedPath: '/Users/tester/Desktop/subscriptions.opml' });
+
+    dialogMocks.open.mockResolvedValueOnce('/Users/tester/Downloads/feedly.opml');
+    fsMocks.readTextFile.mockResolvedValueOnce('<opml version="2.0"><body /></opml>');
+    const picked = await adapter.pickTextFile(['opml', 'xml']);
+    expect(dialogMocks.open).toHaveBeenCalledWith({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'OPML', extensions: ['opml', 'xml'] }],
+    });
+    expect(picked).toEqual({
+      name: 'feedly.opml',
+      content: '<opml version="2.0"><body /></opml>',
+    });
   });
 });

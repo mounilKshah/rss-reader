@@ -5,13 +5,17 @@ import {
   computePartialSha256FromChunks,
 } from '../utils/hash';
 import {
+  ExportTextFileResult,
   HttpResponse,
   PdfFileEntry,
+  PickedTextFile,
   PlatformAdapter,
   isIgnoredPdfEntry,
   isValidPdfFile,
   normalizeRelativePath,
   pickPdfFileViaDom,
+  pickTextFileViaDom,
+  sanitizeExportFileName,
   sanitizePdfFileName,
 } from './adapter';
 
@@ -42,6 +46,12 @@ interface PdfBridgePlugin {
     absoluteUri?: string;
     fileSize?: number;
     mtimeMs?: number;
+  }>;
+  shareFile(options: { uri: string; mimeType: string; title?: string }): Promise<{ shared?: boolean }>;
+  pickTextFile(options: { extensions?: string[] }): Promise<{
+    cancelled?: boolean;
+    name?: string;
+    content?: string;
   }>;
 }
 
@@ -615,5 +625,99 @@ export class CapacitorPlatformAdapter implements PlatformAdapter {
       fileSize: file.size,
       mtimeMs: file.lastModified || Date.now(),
     };
+  }
+
+  async exportTextFile(
+    filename: string,
+    content: string,
+    mimeType: string,
+    options?: { share?: boolean }
+  ): Promise<ExportTextFileResult> {
+    const safeName = sanitizeExportFileName(filename, 'subscriptions.opml');
+
+    if (options?.share) {
+      const writeRes = await Filesystem.writeFile({
+        path: safeName,
+        data: content,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+      let fileUri = writeRes.uri;
+      if (!fileUri) {
+        const uriRes = await Filesystem.getUri({
+          path: safeName,
+          directory: Directory.Cache,
+        });
+        fileUri = uriRes.uri;
+      }
+
+      const plugin = getPdfBridgePlugin();
+      if (plugin && typeof plugin.shareFile === 'function') {
+        try {
+          const shareRes = await plugin.shareFile({
+            uri: fileUri,
+            mimeType,
+            title: safeName,
+          });
+          return {
+            savedPath: fileUri,
+            shared: shareRes?.shared ?? true,
+          };
+        } catch (err) {
+          if (!isUnimplementedPluginError(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof File !== 'undefined'
+      ) {
+        const file = new File([content], safeName, { type: mimeType });
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: safeName });
+          return { savedPath: fileUri, shared: true };
+        }
+      }
+
+      return { savedPath: fileUri, shared: false };
+    }
+
+    await this.ensurePermissions();
+    const writeRes = await Filesystem.writeFile({
+      path: safeName,
+      data: content,
+      directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    return { savedPath: writeRes.uri };
+  }
+
+  async pickTextFile(extensions: string[]): Promise<PickedTextFile | null> {
+    const plugin = getPdfBridgePlugin();
+    if (plugin && typeof plugin.pickTextFile === 'function') {
+      try {
+        const res = await plugin.pickTextFile({ extensions });
+        if (res?.cancelled) {
+          return null;
+        }
+        if (typeof res?.content === 'string') {
+          return {
+            name: res.name || 'subscriptions.opml',
+            content: res.content,
+          };
+        }
+      } catch (err) {
+        if (!isUnimplementedPluginError(err)) {
+          throw err;
+        }
+      }
+    }
+
+    return pickTextFileViaDom(extensions, ['text/xml', 'application/xml']);
   }
 }

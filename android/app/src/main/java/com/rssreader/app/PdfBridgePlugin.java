@@ -1,6 +1,7 @@
 package com.rssreader.app;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
@@ -8,12 +9,14 @@ import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -21,6 +24,7 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 @CapacitorPlugin(name = "PdfBridge")
@@ -278,5 +282,124 @@ public class PdfBridgePlugin extends Plugin {
         ret.put("fileSize", destFile.length());
         ret.put("mtimeMs", destFile.lastModified());
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        String uriParam = call.getString("uri");
+        String path = resolveFilePath(uriParam);
+        if (path == null || path.isEmpty()) {
+            call.reject("Missing file uri/path for sharing.");
+            return;
+        }
+
+        File file = new File(path);
+        if (!file.exists() || !file.isFile()) {
+            call.reject("File to share does not exist: " + path);
+            return;
+        }
+
+        String mimeType = call.getString("mimeType", "text/xml");
+        if (mimeType == null || mimeType.trim().isEmpty()) {
+            mimeType = "text/xml";
+        }
+        String title = call.getString("title", file.getName());
+
+        try {
+            String authority = getContext().getPackageName() + ".fileprovider";
+            Uri contentUri = FileProvider.getUriForFile(getContext(), authority, file);
+
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType(mimeType);
+            sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+            sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+            sendIntent.setClipData(ClipData.newRawUri("", contentUri));
+            sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(sendIntent, title);
+            if (getActivity() != null) {
+                getActivity().startActivity(chooser);
+            } else {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("shared", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            call.reject("Failed to share file: " + ex.getMessage(), ex);
+        }
+    }
+
+    @PluginMethod
+    public void pickTextFile(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            new String[] {
+                "text/xml",
+                "application/xml",
+                "text/x-opml",
+                "application/octet-stream",
+                "text/plain",
+            }
+        );
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+            fallback.setType("*/*");
+            startActivityForResult(call, fallback, "handlePickTextFileResult");
+            return;
+        }
+
+        startActivityForResult(call, intent, "handlePickTextFileResult");
+    }
+
+    @ActivityCallback
+    public void handlePickTextFileResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+
+        if (
+            result.getResultCode() != Activity.RESULT_OK ||
+            result.getData() == null ||
+            result.getData().getData() == null
+        ) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri sourceUri = result.getData().getData();
+        String displayName = queryDisplayName(sourceUri);
+
+        try (
+            InputStream in = getContext().getContentResolver().openInputStream(sourceUri);
+            ByteArrayOutputStream out = new ByteArrayOutputStream()
+        ) {
+            if (in == null) {
+                call.reject("Unable to open selected file stream.");
+                return;
+            }
+            byte[] buffer = new byte[CHUNK_SIZE];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            String content = new String(out.toByteArray(), StandardCharsets.UTF_8);
+
+            JSObject ret = new JSObject();
+            ret.put("cancelled", false);
+            ret.put("name", displayName);
+            ret.put("content", content);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            call.reject("Failed to read selected file: " + ex.getMessage(), ex);
+        }
     }
 }

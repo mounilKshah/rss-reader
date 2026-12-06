@@ -58,3 +58,17 @@ export type FeedItem =
       state?: ReadingState;
       sortTs: number;
     };
+
+export interface ReadingSessionEvent {
+  id: string;            // 16-char unique ID (timestamp + random hex) for idempotent dedupe
+  ts: number;            // epoch ms when session slice was flushed
+  date: string;          // local calendar date "YYYY-MM-DD" at flush time
+  deviceId: string;      // 'mac' | 'android'
+  itemId: string;        // Article.id or PDF partial SHA-256
+  itemType: 'article' | 'pdf';
+  title: string;         // snapshot so history remains readable after 90-day article pruning
+  sourceName?: string;   // feed/source name or 'PDF'
+  durationSec: number;   // integer active reading seconds (>= 5)
+  startPct: number;      // 0..100 progress at slice start
+  endPct: number;        // 0..100 progress at slice end
+}

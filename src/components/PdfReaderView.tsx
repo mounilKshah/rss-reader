@@ -24,6 +24,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { useActiveReadingTimer } from '../hooks/useActiveReadingTimer';
 import { usePdfReadTracker } from '../hooks/usePdfReadTracker';
 import { getPlatformAdapter } from '../platform';
 import { updatePdfCacheMetadata } from '../services/pdfIndexer';
@@ -395,10 +396,23 @@ export function PdfReaderView({
     onPositionChange: handlePositionChange,
   });
 
+  const { flushSession } = useActiveReadingTimer({
+    itemId: pdf.id,
+    itemType: 'pdf',
+    title: pdf.title,
+    sourceName: 'PDF',
+    scrollContainerRef,
+    enabled: !loading && !loadError && totalPages > 0,
+    getCurrentPercentage: () =>
+      useRssStore.getState().articleStates[pdf.id]?.readPercentage ?? 0,
+    activitySignal: `${currentPage}:${zoomMode}`,
+  });
+
   const handleBack = useCallback(async () => {
     await flushCurrentPosition();
+    flushSession();
     onBack();
-  }, [flushCurrentPosition, onBack]);
+  }, [flushCurrentPosition, flushSession, onBack]);
 
   const seedActivePagesAround = useCallback(
     (centerPage: number) => {

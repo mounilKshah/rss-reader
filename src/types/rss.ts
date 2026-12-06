@@ -1,6 +1,20 @@
-import type { FeedItem, ItemType, PdfDocument, PdfPosition, ReadingState } from './reading';
+import type {
+  FeedItem,
+  ItemType,
+  PdfDocument,
+  PdfPosition,
+  ReadingSessionEvent,
+  ReadingState,
+} from './reading';
 
-export type { FeedItem, ItemType, PdfDocument, PdfPosition, ReadingState };
+export type {
+  FeedItem,
+  ItemType,
+  PdfDocument,
+  PdfPosition,
+  ReadingSessionEvent,
+  ReadingState,
+};
 
 export interface Feed {
   id: string;           // SHA-256(normalizedUrl)[:16]

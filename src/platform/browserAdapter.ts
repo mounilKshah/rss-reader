@@ -1,13 +1,17 @@
 import { computePartialSha256FromBuffer } from '../utils/hash';
 import {
   DeviceId,
+  ExportTextFileResult,
   HttpResponse,
   PdfFileEntry,
+  PickedTextFile,
   PlatformAdapter,
   isIgnoredPdfEntry,
   isValidPdfFile,
   normalizeRelativePath,
   pickPdfFileViaDom,
+  pickTextFileViaDom,
+  sanitizeExportFileName,
   sanitizePdfFileName,
 } from './adapter';
 
@@ -296,6 +300,59 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
       fileSize: bytes.byteLength,
       mtimeMs,
     };
+  }
+
+  async exportTextFile(
+    filename: string,
+    content: string,
+    mimeType: string,
+    options?: { share?: boolean }
+  ): Promise<ExportTextFileResult> {
+    const safeName = sanitizeExportFileName(filename, 'subscriptions.opml');
+    if (
+      options?.share &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof File !== 'undefined'
+    ) {
+      const file = new File([content], safeName, { type: mimeType });
+      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: safeName });
+          return { shared: true };
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return { shared: false };
+          }
+          throw err;
+        }
+      }
+    }
+
+    if (
+      typeof document !== 'undefined' &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = safeName;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 0);
+    }
+
+    return { savedPath: safeName };
+  }
+
+  async pickTextFile(extensions: string[]): Promise<PickedTextFile | null> {
+    return pickTextFileViaDom(extensions, ['text/xml', 'application/xml']);
   }
 
   async readLocalAppDataFile(relativePath: string): Promise<string | null> {

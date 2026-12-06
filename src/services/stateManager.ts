@@ -7,6 +7,11 @@ import {
 } from '../store/useRssStore';
 import type { Article, ArticleState, ClusterFile, Feed, ItemType, StateEvent } from '../types/rss';
 import { indexPdfFiles } from './pdfIndexer';
+import {
+  loadSessionsFromDisk,
+  resetSessionManagerStateForTests,
+  SESSIONS_DIR,
+} from './sessionManager';
 
 const FEEDS_FILE = 'feeds.json';
 const CLUSTERS_FILE = 'clusters.json';
@@ -23,6 +28,7 @@ export const DEFAULT_STIGNORE_CONTENT = [
   '# Local-only temporary compaction files & OS/Mac caches',
   '*.tmp',
   'state/*.tmp',
+  'sessions/*.tmp',
   'embeddings.json',
   'embeddings.*',
   '.DS_Store',
@@ -89,6 +95,7 @@ export function resetMaintenanceStateForTests(): void {
   memoryMeta.clear();
   deviceWriteQueues.clear();
   deviceLogLineCounts.clear();
+  resetSessionManagerStateForTests();
 }
 
 function enqueueDeviceStateWrite<T>(deviceId: DeviceId, task: () => Promise<T>): Promise<T> {
@@ -571,7 +578,7 @@ export async function ensureStignore(adapter: PlatformAdapter): Promise<boolean>
 }
 
 export async function detectSyncConflicts(adapter: PlatformAdapter): Promise<string[]> {
-  const dirs = ['', STATE_DIR, ARTICLES_DIR, 'pdfs'];
+  const dirs = ['', STATE_DIR, SESSIONS_DIR, ARTICLES_DIR, 'pdfs'];
   const conflicts: string[] = [];
 
   await Promise.all(
@@ -653,7 +660,9 @@ export async function saveFeedsToDisk(
   adapter: PlatformAdapter,
   feeds: Feed[]
 ): Promise<void> {
-  await adapter.writeTextFile(FEEDS_FILE, JSON.stringify(feeds, null, 2));
+  const tmpPath = `${FEEDS_FILE}.tmp`;
+  await adapter.writeTextFile(tmpPath, JSON.stringify(feeds, null, 2));
+  await adapter.renameFile(tmpPath, FEEDS_FILE);
 }
 
 function isValidArticle(value: unknown): value is Article {
@@ -721,11 +730,12 @@ export async function loadClustersFromDisk(
 }
 
 export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<void> {
-  const [syncRoot, feeds, articles, articleStates, clusters, pdfs] = await Promise.all([
+  const [syncRoot, feeds, articles, articleStates, sessions, clusters, pdfs] = await Promise.all([
     adapter.getSyncRoot(),
     loadFeedsFromDisk(adapter),
     loadArticlesFromDisk(adapter),
     loadStateFromDisk(adapter),
+    loadSessionsFromDisk(adapter).catch(() => []),
     loadClustersFromDisk(adapter),
     indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
   ]);
@@ -736,15 +746,17 @@ export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<vo
   store.setArticles(articles);
   store.setPdfs(pdfs);
   store.setArticleStates(articleStates);
+  store.setSessions(sessions);
   store.setClusters(clusters);
   store.setInitialized(true);
 }
 
 export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): Promise<void> {
-  const [feeds, articles, articleStates, clusters, pdfs] = await Promise.all([
+  const [feeds, articles, articleStates, sessions, clusters, pdfs] = await Promise.all([
     loadFeedsFromDisk(adapter),
     loadArticlesFromDisk(adapter),
     loadStateFromDisk(adapter),
+    loadSessionsFromDisk(adapter).catch(() => []),
     loadClustersFromDisk(adapter),
     indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
   ]);
@@ -754,5 +766,6 @@ export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): 
   store.setArticles(articles);
   store.setPdfs(pdfs);
   store.setArticleStates(articleStates);
+  store.setSessions(sessions);
   store.setClusters(clusters);
 }

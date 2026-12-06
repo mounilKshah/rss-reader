@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  BarChart3,
   Bookmark,
   BookOpen,
   Inbox,
@@ -10,6 +11,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { ArticleList, ArticleViewTab } from './components/ArticleList';
+import { DashboardView } from './components/DashboardView';
 import { FeedManager } from './components/FeedManager';
 import {
   AuthorOption,
@@ -43,7 +45,7 @@ import { useRssStore } from './store/useRssStore';
 import type { FeedItem } from './types/rss';
 import { normalizeAuthor } from './utils/format';
 
-type AppTab = ArticleViewTab | 'feeds';
+type AppTab = ArticleViewTab | 'feeds' | 'dashboard';
 
 const THEME_STORAGE_KEY = 'rss_theme';
 
@@ -55,6 +57,21 @@ function toggleInSet(prev: Set<string>, value: string): Set<string> {
     next.add(value);
   }
   return next;
+}
+
+/** Resets document scroll to the top across desktop (macOS) and mobile (Android) WebViews. */
+function scrollWindowToTop(): void {
+  if (typeof window !== 'undefined') {
+    window.scrollTo?.({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }
+  if (typeof document !== 'undefined') {
+    if (document.documentElement) {
+      document.documentElement.scrollTop = 0;
+    }
+    if (document.body) {
+      document.body.scrollTop = 0;
+    }
+  }
 }
 
 export function App() {
@@ -537,6 +554,31 @@ export function App() {
     [pdfs, selectedItem]
   );
 
+  const isInReadingSpace = Boolean(selectedArticle || selectedPdf);
+  const wasInReadingSpaceRef = useRef(isInReadingSpace);
+
+  useEffect(() => {
+    const wasInReadingSpace = wasInReadingSpaceRef.current;
+    wasInReadingSpaceRef.current = isInReadingSpace;
+
+    if (!wasInReadingSpace || isInReadingSpace) {
+      return;
+    }
+
+    scrollWindowToTop();
+    if (typeof requestAnimationFrame !== 'function') {
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      scrollWindowToTop();
+    });
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isInReadingSpace]);
+
   if (selectedArticle) {
     return (
       <ReaderView
@@ -593,6 +635,7 @@ export function App() {
     { id: 'in_progress', label: 'In Progress', icon: BookOpen, count: inProgressItems.length },
     { id: 'saved', label: 'Saved', icon: Bookmark, count: savedItems.length },
     { id: 'archived', label: 'Archived', icon: Archive },
+    { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
     { id: 'feeds', label: 'Feeds', icon: Rss, count: feeds.length },
   ];
 
@@ -707,6 +750,10 @@ export function App() {
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Loading Syncthing library…
           </div>
+        ) : activeTab === 'dashboard' ? (
+          <DashboardView
+            onOpenItem={(itemType, itemId) => setSelectedItem({ type: itemType, id: itemId })}
+          />
         ) : activeTab === 'feeds' ? (
           <FeedManager
             feeds={feeds}

@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { appDataDir, dirname, homeDir, join } from '@tauri-apps/api/path';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   exists,
   readDir,
@@ -13,12 +13,15 @@ import {
 } from '@tauri-apps/plugin-fs';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
+  ExportTextFileResult,
   HttpResponse,
   PdfFileEntry,
+  PickedTextFile,
   PlatformAdapter,
   isIgnoredPdfEntry,
   isValidPdfFile,
   normalizeRelativePath,
+  sanitizeExportFileName,
 } from './adapter';
 
 export const SYNC_ROOT_STORAGE_KEY = 'rss_sync_root';
@@ -223,6 +226,45 @@ export class TauriPlatformAdapter implements PlatformAdapter {
       srcPath,
       destDir: pdfsDir,
     });
+  }
+
+  async exportTextFile(
+    filename: string,
+    content: string,
+    _mimeType: string,
+    _options?: { share?: boolean }
+  ): Promise<ExportTextFileResult> {
+    const safeName = sanitizeExportFileName(filename, 'subscriptions.opml');
+    const ext = safeName.includes('.') ? safeName.split('.').pop()?.toLowerCase() : undefined;
+    const filterExtensions = ext && ext !== 'opml' && ext !== 'xml' ? [ext] : ['opml', 'xml'];
+    const destPath = await saveFileDialog({
+      defaultPath: safeName,
+      filters: [{ name: 'OPML', extensions: filterExtensions }],
+    });
+    if (!destPath) {
+      return {};
+    }
+    await writeTextFile(destPath, content);
+    return { savedPath: destPath };
+  }
+
+  async pickTextFile(extensions: string[]): Promise<PickedTextFile | null> {
+    const cleanExts = extensions
+      .map((ext) => ext.trim().replace(/^\./, '').toLowerCase())
+      .filter(Boolean);
+    const selected = await openFileDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'OPML', extensions: cleanExts.length > 0 ? cleanExts : ['opml', 'xml'] }],
+    });
+    if (!selected) return null;
+
+    const srcPath = Array.isArray(selected) ? selected[0] : selected;
+    if (!srcPath) return null;
+
+    const content = await readTextFile(srcPath);
+    const name = srcPath.split(/[\\/]/).pop() || 'subscriptions.opml';
+    return { name, content };
   }
 
   async readLocalAppDataFile(relativePath: string): Promise<string | null> {

@@ -14,6 +14,16 @@ export interface PdfFileEntry {
   mtimeMs: number;
 }
 
+export interface ExportTextFileResult {
+  savedPath?: string;
+  shared?: boolean;
+}
+
+export interface PickedTextFile {
+  name: string;
+  content: string;
+}
+
 export interface PlatformAdapter {
   deviceId: DeviceId;
   isDesktop: boolean;
@@ -30,6 +40,13 @@ export interface PlatformAdapter {
   getPdfStreamUrl(absoluteUri: string): string;
   readPdfRange?(absoluteUri: string, offset: number, length: number): Promise<Uint8Array>;
   importPdfToSyncFolder(): Promise<PdfFileEntry | null>;
+  exportTextFile(
+    filename: string,
+    content: string,
+    mimeType: string,
+    options?: { share?: boolean }
+  ): Promise<ExportTextFileResult>;
+  pickTextFile(extensions: string[]): Promise<PickedTextFile | null>;
   readLocalAppDataFile?(relativePath: string): Promise<string | null>;
   writeLocalAppDataFile?(relativePath: string, content: string): Promise<void>;
 }
@@ -62,7 +79,13 @@ export function sanitizePdfFileName(rawName: string): string {
   return /\.pdf$/i.test(cleaned) ? cleaned : `${cleaned}.pdf`;
 }
 
-export function pickPdfFileViaDom(): Promise<File | null> {
+export function sanitizeExportFileName(rawName: string, fallback = 'export.txt'): string {
+  const base = rawName.split(/[\\/]/).pop()?.trim() ?? '';
+  const cleaned = base.replace(/[\x00-\x1f]/g, '').replace(/^\.+/, '');
+  return cleaned || fallback;
+}
+
+export function pickFileViaDom(accept: string): Promise<File | null> {
   if (typeof document === 'undefined') {
     return Promise.resolve(null);
   }
@@ -70,7 +93,7 @@ export function pickPdfFileViaDom(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.pdf,application/pdf';
+    input.accept = accept;
     input.style.position = 'fixed';
     input.style.left = '-9999px';
     input.style.top = '-9999px';
@@ -118,6 +141,28 @@ export function pickPdfFileViaDom(): Promise<File | null> {
     document.body.appendChild(input);
     input.click();
   });
+}
+
+export function pickPdfFileViaDom(): Promise<File | null> {
+  return pickFileViaDom('.pdf,application/pdf');
+}
+
+export async function pickTextFileViaDom(
+  extensions: string[],
+  extraMimeTypes: string[] = []
+): Promise<PickedTextFile | null> {
+  const normalizedExts = extensions
+    .map((ext) => ext.trim().replace(/^\./, '').toLowerCase())
+    .filter(Boolean)
+    .map((ext) => `.${ext}`);
+  const accept = [...normalizedExts, ...extraMimeTypes].join(',') || '.opml,.xml';
+  const file = await pickFileViaDom(accept);
+  if (!file) return null;
+  const content = await file.text();
+  return {
+    name: file.name,
+    content,
+  };
 }
 
 export function normalizeRelativePath(relativePath: string): string {

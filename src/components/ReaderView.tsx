@@ -10,6 +10,7 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
+import { useActiveReadingTimer } from '../hooks/useActiveReadingTimer';
 import { useReadTracker } from '../hooks/useReadTracker';
 import { useRestoreScroll } from '../hooks/useRestoreScroll';
 import {
@@ -68,6 +69,21 @@ export function ReaderView({
     isRestoringRef,
   });
 
+  const resolvedSourceName = feedTitle || article.sourceName || getDomain(article.url);
+  const { flushSession } = useActiveReadingTimer({
+    itemId: article.id,
+    itemType: 'article',
+    title: article.title,
+    sourceName: resolvedSourceName,
+    getCurrentPercentage: () =>
+      useRssStore.getState().articleStates[article.id]?.readPercentage ?? 0,
+  });
+
+  const handleBackClick = useCallback(() => {
+    flushSession();
+    onBack();
+  }, [flushSession, onBack]);
+
   const articleState = useRssStore((s) => s.articleStates[article.id]);
   const storeArticles = useRssStore((s) => s.articles);
   const clusters = useRssStore((s) => s.clusters);
@@ -110,12 +126,12 @@ export function ReaderView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onBack();
+        handleBackClick();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onBack]);
+  }, [handleBackClick]);
 
   const sanitizedHtml = useMemo(
     () =>
@@ -142,7 +158,7 @@ export function ReaderView({
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3">
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleBackClick}
             className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <ArrowLeft className="h-4 w-4" />

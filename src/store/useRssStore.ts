@@ -7,9 +7,12 @@ import type {
   ItemType,
   PdfDocument,
   PdfPosition,
+  ReadingSessionEvent,
   StateEvent,
 } from '../types/rss';
-import type { DeviceId } from '../platform/adapter';
+import type { DeviceId, PlatformAdapter } from '../platform/adapter';
+import type { ImportSummary } from '../services/fetcher';
+import type { ParsedOpmlFeed } from '../services/opml';
 
 export const AUTO_CLUSTERING_STORAGE_KEY = 'rss_mac_auto_clustering_enabled';
 
@@ -27,6 +30,7 @@ export interface RssStoreState {
   articles: Article[];
   pdfs: PdfDocument[];
   articleStates: Record<string, ArticleState>;
+  sessions: ReadingSessionEvent[];
   clusters: ClusterFile | null;
   isClusteringRunning: boolean;
   autoClusteringEnabled: boolean;
@@ -42,11 +46,17 @@ export interface RssStoreState {
   upsertPdf: (pdf: PdfDocument) => void;
   setArticleStates: (states: Record<string, ArticleState>) => void;
   applyStateEvent: (event: StateEvent) => void;
+  setSessions: (sessions: ReadingSessionEvent[]) => void;
+  appendSessionEvents: (events: ReadingSessionEvent[]) => void;
   setClusters: (clusters: ClusterFile | null) => void;
   setClusteringRunning: (running: boolean) => void;
   setAutoClusteringEnabled: (enabled: boolean) => void;
   setInitialized: (initialized: boolean) => void;
   setLastError: (error: string | null) => void;
+  importSelectedFeeds: (
+    selected: ParsedOpmlFeed[],
+    adapter?: PlatformAdapter
+  ) => Promise<ImportSummary>;
   reset: () => void;
 }
 
@@ -212,6 +222,7 @@ export const useRssStore = create<RssStoreState>((set) => ({
   articles: [],
   pdfs: [],
   articleStates: {},
+  sessions: [],
   clusters: null,
   isClusteringRunning: false,
   autoClusteringEnabled: readStoredAutoClusteringEnabled(),
@@ -269,6 +280,32 @@ export const useRssStore = create<RssStoreState>((set) => ({
         },
       };
     }),
+  setSessions: (sessions) =>
+    set(() => {
+      const seen = new Set<string>();
+      const deduped: ReadingSessionEvent[] = [];
+      for (const ev of sessions) {
+        if (!ev?.id || seen.has(ev.id)) continue;
+        seen.add(ev.id);
+        deduped.push(ev);
+      }
+      deduped.sort((a, b) => a.ts - b.ts);
+      return { sessions: deduped };
+    }),
+  appendSessionEvents: (events) =>
+    set((state) => {
+      if (events.length === 0) return state;
+      const seen = new Set(state.sessions.map((s) => s.id));
+      const additions: ReadingSessionEvent[] = [];
+      for (const ev of events) {
+        if (!ev?.id || seen.has(ev.id)) continue;
+        seen.add(ev.id);
+        additions.push(ev);
+      }
+      if (additions.length === 0) return state;
+      const merged = [...state.sessions, ...additions].sort((a, b) => a.ts - b.ts);
+      return { sessions: merged };
+    }),
   setClusters: (clusters) => set({ clusters }),
   setClusteringRunning: (isClusteringRunning) => set({ isClusteringRunning }),
   setAutoClusteringEnabled: (autoClusteringEnabled) => {
@@ -279,6 +316,13 @@ export const useRssStore = create<RssStoreState>((set) => ({
   },
   setInitialized: (isInitialized) => set({ isInitialized }),
   setLastError: (lastError) => set({ lastError }),
+  importSelectedFeeds: async (selected, adapter) => {
+    const [{ getPlatformAdapter }, { importSelectedFeeds }] = await Promise.all([
+      import('../platform'),
+      import('../services/fetcher'),
+    ]);
+    return importSelectedFeeds(adapter ?? getPlatformAdapter(), selected);
+  },
   reset: () =>
     set({
       deviceId: null,
@@ -287,6 +331,7 @@ export const useRssStore = create<RssStoreState>((set) => ({
       articles: [],
       pdfs: [],
       articleStates: {},
+      sessions: [],
       clusters: null,
       isClusteringRunning: false,
       autoClusteringEnabled: readStoredAutoClusteringEnabled(),

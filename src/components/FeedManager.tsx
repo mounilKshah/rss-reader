@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   ExternalLink,
   FilePlus2,
   FolderSync,
@@ -14,8 +15,10 @@ import {
   Plus,
   RefreshCw,
   Rss,
+  Share2,
   Square,
   Trash2,
+  Upload,
   XCircle,
 } from 'lucide-react';
 import {
@@ -44,6 +47,17 @@ import {
 } from '../services/fetcher';
 import { indexPdfFiles } from '../services/pdfIndexer';
 import {
+  OpmlParseResult,
+  ParsedOpmlFeed,
+  parseOpml,
+  serializeFeedsToOpml,
+} from '../services/opml';
+import {
+  compactDeviceSessionLog,
+  getSessionLogDiagnostics,
+  SessionLogDiagnostics,
+} from '../services/sessionManager';
+import {
   appendStateEvent,
   compactDeviceStateLog,
   detectSyncConflicts,
@@ -56,6 +70,7 @@ import { useRssStore } from '../store/useRssStore';
 import type { Feed } from '../types/rss';
 import { formatRelativeTime } from '../utils/format';
 import { isSafeHttpUrl } from '../utils/sanitize';
+import { OpmlImportModal } from './OpmlImportModal';
 
 const SAMPLE_FEEDS = ['https://arpitbhayani.me/rss.xml', 'https://tdd.cat/rss.xml'];
 
@@ -106,14 +121,32 @@ export function FeedManager({
   const [isVerifyingFs, setIsVerifyingFs] = useState(false);
   const [fsResult, setFsResult] = useState<AdapterVerificationResult | null>(null);
   const [logDiagnostics, setLogDiagnostics] = useState<DeviceLogDiagnostics | null>(null);
+  const [sessionDiagnostics, setSessionDiagnostics] = useState<SessionLogDiagnostics | null>(null);
   const [syncConflicts, setSyncConflicts] = useState<string[]>([]);
   const [maintenanceStatus, setMaintenanceStatus] = useState<string | null>(null);
   const [runningMaintenance, setRunningMaintenance] = useState(false);
   const [clusterStatus, setClusterStatus] = useState<string | null>(null);
   const [confirmClearAllLibrary, setConfirmClearAllLibrary] = useState(false);
+  const [resetReadingHistoryOnClear, setResetReadingHistoryOnClear] = useState(false);
   const [clearingAllLibrary, setClearingAllLibrary] = useState(false);
   const [clearAllStatus, setClearAllStatus] = useState<string | null>(null);
   const [androidAllFilesGranted, setAndroidAllFilesGranted] = useState(true);
+  const [opmlBusy, setOpmlBusy] = useState(false);
+  const [opmlModalState, setOpmlModalState] = useState<{
+    isOpen: boolean;
+    fileName: string;
+    parseResult: OpmlParseResult | null;
+    parseError: string | null;
+  }>({
+    isOpen: false,
+    fileName: '',
+    parseResult: null,
+    parseError: null,
+  });
+
+  const canShareOpml =
+    runtime === 'capacitor' ||
+    (typeof navigator !== 'undefined' && typeof navigator.canShare === 'function');
 
   useEffect(() => {
     const adapter = getPlatformAdapter();
@@ -124,11 +157,13 @@ export function FeedManager({
 
   const loadSyncDiagnostics = async () => {
     const adapter = getPlatformAdapter();
-    const [diag, conflicts] = await Promise.all([
+    const [diag, sessionDiag, conflicts] = await Promise.all([
       getDeviceLogDiagnostics(adapter),
+      getSessionLogDiagnostics(adapter),
       detectSyncConflicts(adapter),
     ]);
     setLogDiagnostics(diag);
+    setSessionDiagnostics(sessionDiag);
     setSyncConflicts(conflicts);
   };
 
@@ -317,6 +352,25 @@ export function FeedManager({
     }
   };
 
+  const handleCompactSessionsNow = async () => {
+    setRunningMaintenance(true);
+    setMaintenanceStatus(null);
+    try {
+      const adapter = getPlatformAdapter();
+      const result = await compactDeviceSessionLog(adapter, { force: true });
+      await loadSyncDiagnostics();
+      setMaintenanceStatus(
+        result.compacted
+          ? `Compacted ${result.previousLines} session lines into ${result.compactedLines} daily ${
+              result.compactedLines === 1 ? 'entry' : 'entries'
+            }.`
+          : 'Session log is empty; nothing to compact.'
+      );
+    } finally {
+      setRunningMaintenance(false);
+    }
+  };
+
   const handlePruneNow = async () => {
     setRunningMaintenance(true);
     setMaintenanceStatus(null);
@@ -378,14 +432,20 @@ export function FeedManager({
     setClearingAllLibrary(true);
     try {
       const adapter = getPlatformAdapter();
-      const result = await deleteAllArticlesAndFiles(adapter);
+      const result = await deleteAllArticlesAndFiles(adapter, {
+        includeSessions: resetReadingHistoryOnClear,
+      });
       setConfirmClearAllLibrary(false);
       const savedTotal =
         result.preservedSavedArticlesCount + result.preservedSavedPdfsCount;
       const savedSuffix =
         savedTotal > 0 ? ` Kept ${savedTotal} saved item(s) in Saved.` : '';
+      const historySuffix = resetReadingHistoryOnClear
+        ? ' Cleared reading history.'
+        : ' Reading history preserved.';
+      setResetReadingHistoryOnClear(false);
       setClearAllStatus(
-        `Deleted ${result.deletedArticlesCount} unsaved article(s) and ${result.deletedPdfsCount} unsaved PDF file(s).${savedSuffix}`
+        `Deleted ${result.deletedArticlesCount} unsaved article(s) and ${result.deletedPdfsCount} unsaved PDF file(s).${savedSuffix}${historySuffix}`
       );
     } catch (err) {
       setClearAllStatus(
@@ -416,6 +476,85 @@ export function FeedManager({
     const adapter = getPlatformAdapter();
     const summary = await refreshAllFeeds(adapter, { force: true });
     setNotice(`Fetched ${summary.newArticlesCount} new articles across ${summary.polledCount} feeds.`);
+  };
+
+  const formatOpmlDateStamp = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const handleExportOpml = async (share = false) => {
+    if (feeds.length === 0) return;
+    setError(null);
+    setFeedActionNotice(null);
+    setOpmlBusy(true);
+    try {
+      const adapter = getPlatformAdapter();
+      const xml = serializeFeedsToOpml(feeds);
+      const filename = `subscriptions-${formatOpmlDateStamp()}.opml`;
+      const result = await adapter.exportTextFile(filename, xml, 'text/x-opml', { share });
+      if (share) {
+        if (result.shared) {
+          setFeedActionNotice(`Shared ${feeds.length} feed(s) via ${filename}.`);
+        }
+      } else if (result.savedPath) {
+        setFeedActionNotice(`Exported ${feeds.length} feed(s) to ${result.savedPath}.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export OPML');
+    } finally {
+      setOpmlBusy(false);
+    }
+  };
+
+  const handleImportOpmlPick = async () => {
+    setError(null);
+    setFeedActionNotice(null);
+    setOpmlBusy(true);
+    try {
+      const adapter = getPlatformAdapter();
+      const picked = await adapter.pickTextFile(['opml', 'xml']);
+      if (!picked) return;
+
+      const existingIds = new Set(feeds.map((f) => f.id));
+      try {
+        const parsed = await parseOpml(picked.content, existingIds);
+        setOpmlModalState({
+          isOpen: true,
+          fileName: picked.name,
+          parseResult: parsed,
+          parseError: null,
+        });
+      } catch (err) {
+        setOpmlModalState({
+          isOpen: true,
+          fileName: picked.name,
+          parseResult: null,
+          parseError: err instanceof Error ? err.message : 'Invalid OPML file',
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to read OPML file');
+    } finally {
+      setOpmlBusy(false);
+    }
+  };
+
+  const handleConfirmOpmlImport = async (selected: ParsedOpmlFeed[]) => {
+    const adapter = getPlatformAdapter();
+    const summary = await useRssStore.getState().importSelectedFeeds(selected, adapter);
+    setOpmlModalState((prev) => ({ ...prev, isOpen: false }));
+    const failedNote =
+      summary.failedFeeds.length > 0
+        ? ` (${summary.failedFeeds.length} failed initial poll)`
+        : '';
+    setFeedActionNotice(
+      `Imported ${summary.addedCount} ${summary.addedCount === 1 ? 'feed' : 'feeds'} from OPML${failedNote}.`
+    );
+    return summary;
   };
 
   return (
@@ -603,10 +742,45 @@ export function FeedManager({
 
       {/* Subscribed Feeds List */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             Subscribed Feeds ({feeds.length})
           </h2>
+
+          <div
+            aria-label="OPML Import and Export"
+            className="flex flex-wrap items-center gap-2"
+          >
+            <button
+              type="button"
+              disabled={opmlBusy || feeds.length === 0}
+              onClick={() => void handleExportOpml(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export OPML
+            </button>
+            {canShareOpml && (
+              <button
+                type="button"
+                disabled={opmlBusy || feeds.length === 0}
+                onClick={() => void handleExportOpml(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                Share OPML
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={opmlBusy}
+              onClick={() => void handleImportOpmlPick()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-40 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 dark:hover:bg-amber-950"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Import OPML
+            </button>
+          </div>
         </div>
 
         {feedActionNotice && (
@@ -811,30 +985,45 @@ export function FeedManager({
           </div>
 
           {confirmClearAllLibrary ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={clearingAllLibrary}
-                onClick={() => void handleDeleteAllLibrary()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-50"
-              >
-                {clearingAllLibrary ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Deleting…
-                  </>
-                ) : (
-                  'Confirm Delete All'
-                )}
-              </button>
-              <button
-                type="button"
-                disabled={clearingAllLibrary}
-                onClick={() => setConfirmClearAllLibrary(false)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                Cancel
-              </button>
+            <div className="flex flex-col items-end gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={resetReadingHistoryOnClear}
+                  disabled={clearingAllLibrary}
+                  onChange={(e) => setResetReadingHistoryOnClear(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                <span>Also reset reading history (sessions/*.ndjson)</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={clearingAllLibrary}
+                  onClick={() => void handleDeleteAllLibrary()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {clearingAllLibrary ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Deleting…
+                    </>
+                  ) : (
+                    'Confirm Delete All'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingAllLibrary}
+                  onClick={() => {
+                    setConfirmClearAllLibrary(false);
+                    setResetReadingHistoryOnClear(false);
+                  }}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           ) : (
             <button
@@ -956,6 +1145,14 @@ export function FeedManager({
                 >
                   Compact State Log
                 </button>
+                <button
+                  type="button"
+                  disabled={runningMaintenance}
+                  onClick={() => void handleCompactSessionsNow()}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Compact Session Log
+                </button>
                 {deviceId === 'mac' && (
                   <button
                     type="button"
@@ -971,10 +1168,18 @@ export function FeedManager({
               {logDiagnostics && (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-slate-700 dark:text-slate-300">
-                      {logDiagnostics.logPath}: {logDiagnostics.lineCount}{' '}
-                      {logDiagnostics.lineCount === 1 ? 'line' : 'lines'}
-                    </span>
+                    <div className="space-y-0.5">
+                      <div className="font-mono text-slate-700 dark:text-slate-300">
+                        {logDiagnostics.logPath}: {logDiagnostics.lineCount}{' '}
+                        {logDiagnostics.lineCount === 1 ? 'line' : 'lines'}
+                      </div>
+                      {sessionDiagnostics && (
+                        <div className="font-mono text-slate-700 dark:text-slate-300">
+                          {sessionDiagnostics.logPath}: {sessionDiagnostics.lineCount}{' '}
+                          {sessionDiagnostics.lineCount === 1 ? 'line' : 'lines'}
+                        </div>
+                      )}
+                    </div>
                     <span
                       className={`font-medium ${
                         syncConflicts.length === 0
@@ -1035,6 +1240,14 @@ export function FeedManager({
           )}
         </div>
       </section>
+      <OpmlImportModal
+        isOpen={opmlModalState.isOpen}
+        fileName={opmlModalState.fileName}
+        parseResult={opmlModalState.parseResult}
+        parseError={opmlModalState.parseError}
+        onClose={() => setOpmlModalState((prev) => ({ ...prev, isOpen: false }))}
+        onConfirm={handleConfirmOpmlImport}
+      />
     </div>
   );
 }

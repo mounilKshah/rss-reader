@@ -6,6 +6,7 @@ import type { Article, ArticleState, Feed, StateEvent } from '../types/rss';
 import { normalizeAuthor } from '../utils/format';
 import { computeArticleId, computeFeedId, normalizeFeedUrl } from '../utils/hash';
 import { isSafeHttpUrl, stripHtmlToText } from '../utils/sanitize';
+import type { ParsedOpmlFeed } from './opml';
 import {
   isMacClusteringSupported,
   removeArticlesFromClustersAndCache,
@@ -14,6 +15,7 @@ import {
   stopMacClustering,
 } from './clusterManager';
 import { indexPdfFiles } from './pdfIndexer';
+import { deleteAllSessionLogs } from './sessionManager';
 import {
   appendStateEventsBatch,
   loadArticlesFromDisk,
@@ -756,6 +758,165 @@ export async function subscribeFeed(
   };
 }
 
+export interface ImportSummary {
+  addedCount: number;
+  failedFeeds: Array<{ id: string; url: string; title: string; error: string }>;
+}
+
+export async function importSelectedFeeds(
+  adapter: PlatformAdapter,
+  selected: ParsedOpmlFeed[]
+): Promise<ImportSummary> {
+  if (selected.length === 0) {
+    return { addedCount: 0, failedFeeds: [] };
+  }
+
+  let newFeeds: Feed[] = [];
+  await enqueueFeedsWrite(async () => {
+    const diskFeeds = await loadFeedsFromDisk(adapter);
+    const storeFeeds = useRssStore.getState().feeds;
+    const baseFeeds = diskFeeds.length > 0 ? diskFeeds : storeFeeds;
+    const existingIds = new Set(baseFeeds.map((f) => f.id));
+
+    const seenInBatch = new Set<string>();
+    const toAdd: Feed[] = [];
+    for (const candidate of selected) {
+      if (existingIds.has(candidate.id) || seenInBatch.has(candidate.id)) {
+        continue;
+      }
+      seenInBatch.add(candidate.id);
+      toAdd.push({
+        id: candidate.id,
+        url: candidate.url,
+        title: candidate.title || candidate.url,
+        ...(candidate.siteUrl ? { siteUrl: candidate.siteUrl } : {}),
+        etag: undefined,
+        lastModified: undefined,
+        lastPolledAt: 0,
+      });
+    }
+
+    newFeeds = toAdd;
+    if (toAdd.length === 0) {
+      return;
+    }
+
+    const updatedFeeds = [...baseFeeds, ...toAdd];
+    await saveFeedsToDisk(adapter, updatedFeeds);
+    useRssStore.getState().setFeeds(updatedFeeds);
+  });
+
+  if (newFeeds.length === 0) {
+    return { addedCount: 0, failedFeeds: [] };
+  }
+
+  const newFeedIdSet = new Set(newFeeds.map((f) => f.id));
+  const [entries, diskStates] = await Promise.all([
+    adapter.listDir('articles'),
+    loadStateFromDisk(adapter),
+  ]);
+
+  const store = useRssStore.getState();
+  const mergedStates: Record<string, ArticleState> = { ...store.articleStates };
+  for (const [id, state] of Object.entries(diskStates)) {
+    const current = mergedStates[id];
+    if (!current || state.updatedAt >= current.updatedAt) {
+      mergedStates[id] = state;
+    }
+  }
+
+  const existingArticleIds = new Set<string>();
+  for (const name of entries) {
+    if (name.endsWith('.json')) {
+      existingArticleIds.add(name.slice(0, -5));
+    }
+  }
+  for (const [id, state] of Object.entries(mergedStates)) {
+    if (state.isDeleted) {
+      if (state.feedId && newFeedIdSet.has(state.feedId)) {
+        continue;
+      }
+      existingArticleIds.add(id);
+    }
+  }
+
+  const allNewArticles: Article[] = [];
+  const failedFeeds: ImportSummary['failedFeeds'] = [];
+
+  const polledFeeds = await runWithConcurrency(newFeeds, FEED_CONCURRENCY, async (feed) => {
+    try {
+      const result = await pollFeed(adapter, feed, existingArticleIds);
+      if (result.newArticles.length > 0) {
+        allNewArticles.push(...result.newArticles);
+      }
+      return result.feed;
+    } catch (err) {
+      failedFeeds.push({
+        id: feed.id,
+        url: feed.url,
+        title: feed.title,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return feed;
+    }
+  });
+
+  const polledById = new Map(polledFeeds.map((f) => [f.id, f]));
+  await enqueueFeedsWrite(async () => {
+    const latestFeeds = await loadFeedsFromDisk(adapter);
+    const mergedFeeds = latestFeeds.map((f) => polledById.get(f.id) ?? f);
+    await saveFeedsToDisk(adapter, mergedFeeds);
+    useRssStore.getState().setFeeds(mergedFeeds);
+  });
+
+  const fetchedIds = new Set(allNewArticles.map((a) => a.id));
+  const now = Date.now();
+  const restoreEvents: StateEvent[] = [];
+  for (const [id, state] of Object.entries(mergedStates)) {
+    if (!state.isDeleted) continue;
+    if ((state.feedId && newFeedIdSet.has(state.feedId)) || fetchedIds.has(id)) {
+      restoreEvents.push({
+        itemId: id,
+        itemType: 'article',
+        articleId: id,
+        feedId: state.feedId || undefined,
+        isDeleted: false,
+        ts: Math.max(now, (state.isDeletedTs ?? 0) + 1),
+      });
+    }
+  }
+
+  if (restoreEvents.length > 0) {
+    await appendStateEventsBatch(adapter, restoreEvents);
+  }
+
+  const diskArticlesForNewFeeds = (await loadArticlesFromDisk(adapter)).filter((article) =>
+    newFeedIdSet.has(article.feedId)
+  );
+  const articlesToUpsert = [...allNewArticles];
+  for (const existingArticle of diskArticlesForNewFeeds) {
+    if (!fetchedIds.has(existingArticle.id)) {
+      articlesToUpsert.push(existingArticle);
+    }
+  }
+
+  if (articlesToUpsert.length > 0) {
+    store.upsertArticles(articlesToUpsert);
+  }
+
+  if (
+    (allNewArticles.length > 0 || restoreEvents.length > 0) &&
+    isMacClusteringSupported(adapter)
+  ) {
+    void runMacClustering(adapter).catch(() => {});
+  }
+
+  return {
+    addedCount: newFeeds.length,
+    failedFeeds,
+  };
+}
+
 export async function unsubscribeFeed(
   adapter: PlatformAdapter,
   feedId: string
@@ -915,9 +1076,10 @@ export interface DeleteAllArticlesAndFilesResult {
  */
 export async function deleteAllArticlesAndFiles(
   adapter: PlatformAdapter,
-  options: { now?: number } = {}
+  options: { now?: number; includeSessions?: boolean } = {}
 ): Promise<DeleteAllArticlesAndFilesResult> {
   const now = options.now ?? Date.now();
+  const includeSessions = options.includeSessions === true;
   const store = useRssStore.getState();
 
   stopMacClustering();
@@ -1061,6 +1223,9 @@ export async function deleteAllArticlesAndFiles(
   store.setClusters(emptyClusters);
   if (isMacClusteringSupported(adapter)) {
     await saveEmbeddingsCache(adapter, {}, now);
+  }
+  if (includeSessions) {
+    await deleteAllSessionLogs(adapter);
   }
 
   return {

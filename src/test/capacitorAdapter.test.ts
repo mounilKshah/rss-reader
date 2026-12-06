@@ -26,10 +26,12 @@ const pdfBridgeMocks = vi.hoisted(() => ({
   computePartialSha256: vi.fn(),
   readPdfRange: vi.fn(),
   importPdfToFolder: vi.fn(),
+  shareFile: vi.fn(),
+  pickTextFile: vi.fn(),
 }));
 
 vi.mock('@capacitor/filesystem', () => ({
-  Directory: { Documents: 'DOCUMENTS' },
+  Directory: { Documents: 'DOCUMENTS', Cache: 'CACHE' },
   Encoding: { UTF8: 'utf8' },
   Filesystem: capFsMocks,
 }));
@@ -272,5 +274,66 @@ describe('CapacitorPlatformAdapter', () => {
     const imported = await adapter.importPdfToSyncFolder();
     expect(capFsMocks.mkdir).not.toHaveBeenCalled();
     expect(imported?.relativePath).toBe('pdfs/imported.pdf');
+  });
+
+  it('exports OPML to Documents or shares via Cache + PdfBridge.shareFile and picks OPML via PdfBridge.pickTextFile', async () => {
+    const adapter = new CapacitorPlatformAdapter();
+
+    capFsMocks.writeFile.mockResolvedValueOnce({
+      uri: 'file:///data/user/0/com.rssreader.app/cache/subscriptions.opml',
+    });
+    pdfBridgeMocks.shareFile.mockResolvedValueOnce({ shared: true });
+    const sharedRes = await adapter.exportTextFile(
+      'subscriptions.opml',
+      '<opml version="2.0"><body /></opml>',
+      'text/xml',
+      { share: true }
+    );
+    expect(capFsMocks.writeFile).toHaveBeenCalledWith({
+      path: 'subscriptions.opml',
+      data: '<opml version="2.0"><body /></opml>',
+      directory: 'CACHE',
+      encoding: 'utf8',
+      recursive: true,
+    });
+    expect(pdfBridgeMocks.shareFile).toHaveBeenCalledWith({
+      uri: 'file:///data/user/0/com.rssreader.app/cache/subscriptions.opml',
+      mimeType: 'text/xml',
+      title: 'subscriptions.opml',
+    });
+    expect(sharedRes).toEqual({
+      savedPath: 'file:///data/user/0/com.rssreader.app/cache/subscriptions.opml',
+      shared: true,
+    });
+
+    capFsMocks.writeFile.mockResolvedValueOnce({
+      uri: 'file:///storage/emulated/0/Documents/subscriptions.opml',
+    });
+    const savedRes = await adapter.exportTextFile(
+      'subscriptions.opml',
+      '<opml version="2.0"><body /></opml>',
+      'text/xml'
+    );
+    expect(capFsMocks.writeFile).toHaveBeenLastCalledWith({
+      path: 'subscriptions.opml',
+      data: '<opml version="2.0"><body /></opml>',
+      directory: 'DOCUMENTS',
+      encoding: 'utf8',
+      recursive: true,
+    });
+    expect(savedRes).toEqual({
+      savedPath: 'file:///storage/emulated/0/Documents/subscriptions.opml',
+    });
+
+    pdfBridgeMocks.pickTextFile.mockResolvedValueOnce({
+      cancelled: false,
+      name: 'subs.opml',
+      content: '<opml version="2.0"><body /></opml>',
+    });
+    const picked = await adapter.pickTextFile(['opml', 'xml']);
+    expect(picked).toEqual({
+      name: 'subs.opml',
+      content: '<opml version="2.0"><body /></opml>',
+    });
   });
 });
