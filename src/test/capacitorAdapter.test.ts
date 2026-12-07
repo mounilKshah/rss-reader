@@ -263,6 +263,35 @@ describe('CapacitorPlatformAdapter', () => {
     const slice = await adapter.readPdfRange(pdfs[0].absoluteUri, 0, 8);
     expect(new TextDecoder().decode(slice)).toBe('%PDF-1.4');
 
+    // Native readPdfRange loops when requested range exceeds 1MB native bridge cap
+    const oneMb = 1024 * 1024;
+    const partA = new Uint8Array(oneMb).fill(65);
+    const partB = new Uint8Array(16).fill(66);
+    const toB64 = (arr: Uint8Array) => {
+      let bin = '';
+      for (let i = 0; i < arr.length; i += 0x8000) {
+        bin += String.fromCharCode(...arr.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    };
+    pdfBridgeMocks.readPdfRange
+      .mockResolvedValueOnce({ data: toB64(partA) })
+      .mockResolvedValueOnce({ data: toB64(partB) });
+    const largeSlice = await adapter.readPdfRange(pdfs[0].absoluteUri, 65536, oneMb + 16);
+    expect(largeSlice.byteLength).toBe(oneMb + 16);
+    expect(largeSlice[0]).toBe(65);
+    expect(largeSlice[oneMb]).toBe(66);
+    expect(pdfBridgeMocks.readPdfRange).toHaveBeenNthCalledWith(2, {
+      uri: pdfs[0].absoluteUri,
+      offset: 65536,
+      length: oneMb,
+    });
+    expect(pdfBridgeMocks.readPdfRange).toHaveBeenNthCalledWith(3, {
+      uri: pdfs[0].absoluteUri,
+      offset: 65536 + oneMb,
+      length: 16,
+    });
+
     // Native importPdfToFolder succeeds without failing on Filesystem.mkdir
     pdfBridgeMocks.importPdfToFolder.mockResolvedValueOnce({
       cancelled: false,

@@ -21,6 +21,17 @@ import {
 
 export const ANDROID_SYNC_FOLDER_KEY = 'rss_android_sync_folder';
 const DEFAULT_SYNC_FOLDER = 'rss-sync';
+const NATIVE_PDF_RANGE_MAX_BYTES = 1024 * 1024;
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  if (!base64) return new Uint8Array(0);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 export interface StoragePermissionStatus {
   granted: boolean;
@@ -510,32 +521,53 @@ export class CapacitorPlatformAdapter implements PlatformAdapter {
     offset: number,
     length: number
   ): Promise<Uint8Array> {
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const safeLen = Math.max(0, Math.floor(length));
+    if (safeLen === 0) return new Uint8Array(0);
+
     const plugin = getPdfBridgePlugin();
     if (plugin && typeof plugin.readPdfRange === 'function') {
       try {
-        const res = await plugin.readPdfRange({
-          uri: absoluteUri,
-          offset: Math.max(0, Math.floor(offset)),
-          length: Math.max(0, Math.floor(length)),
-        });
-        const base64 = res?.data ?? '';
-        if (!base64) return new Uint8Array(0);
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
+        const chunks: Uint8Array[] = [];
+        let cursor = safeOffset;
+        let remaining = safeLen;
+        let totalBytes = 0;
+
+        while (remaining > 0) {
+          const reqLen = Math.min(remaining, NATIVE_PDF_RANGE_MAX_BYTES);
+          const res = await plugin.readPdfRange({
+            uri: absoluteUri,
+            offset: cursor,
+            length: reqLen,
+          });
+          const slice = decodeBase64ToBytes(res?.data ?? '');
+          if (slice.byteLength === 0) {
+            break;
+          }
+          chunks.push(slice);
+          totalBytes += slice.byteLength;
+          cursor += slice.byteLength;
+          remaining -= slice.byteLength;
+          if (slice.byteLength < reqLen) {
+            break;
+          }
         }
-        return bytes;
+
+        if (chunks.length === 0) return new Uint8Array(0);
+        if (chunks.length === 1) return chunks[0];
+        const combined = new Uint8Array(totalBytes);
+        let writePos = 0;
+        for (const chunk of chunks) {
+          combined.set(chunk, writePos);
+          writePos += chunk.byteLength;
+        }
+        return combined;
       } catch (err) {
         if (!isUnimplementedPluginError(err)) {
           throw err;
         }
       }
     }
-
-    const safeOffset = Math.max(0, Math.floor(offset));
-    const safeLen = Math.max(0, Math.floor(length));
-    if (safeLen === 0) return new Uint8Array(0);
 
     const streamUrl = this.getPdfStreamUrl(absoluteUri);
     const resp = await fetch(streamUrl, {

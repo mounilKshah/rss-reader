@@ -108,8 +108,21 @@ public class PdfBridgePlugin extends Plugin {
             return;
         }
 
-        long offset = Math.max(0L, call.getLong("offset", 0L));
-        int requestedLen = Math.max(0, Math.min(call.getInt("length", CHUNK_SIZE), MAX_RANGE_BYTES));
+        // Capacitor PluginCall.getLong() returns defaultValue when org.json parses <2^31 JS numbers as Integer.
+        long offset = 0L;
+        Object offsetObj = call.getData().opt("offset");
+        if (offsetObj instanceof Number) {
+            offset = Math.max(0L, ((Number) offsetObj).longValue());
+        }
+
+        int requestedLen = CHUNK_SIZE;
+        Object lengthObj = call.getData().opt("length");
+        if (lengthObj instanceof Number) {
+            requestedLen = (int) Math.max(
+                0L,
+                Math.min(((Number) lengthObj).longValue(), (long) MAX_RANGE_BYTES)
+            );
+        }
 
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             long fileLen = raf.length();
