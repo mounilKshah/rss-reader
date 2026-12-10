@@ -2,6 +2,7 @@ import {
   FormEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,9 +26,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useActiveReadingTimer } from '../hooks/useActiveReadingTimer';
-import { usePdfReadTracker } from '../hooks/usePdfReadTracker';
+import { measurePdfViewportPosition, usePdfReadTracker } from '../hooks/usePdfReadTracker';
 import { getPlatformAdapter } from '../platform';
 import { updatePdfCacheMetadata } from '../services/pdfIndexer';
+import { syncRemoteStateFromDisk } from '../services/stateManager';
 import { useRssStore } from '../store/useRssStore';
 import type { PdfDocument, PdfPosition } from '../types/reading';
 import { ReaderScrollControls } from './ReaderScrollControls';
@@ -242,6 +244,16 @@ export function PdfReaderView({
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const isRestoringRef = useRef(false);
   const restoredForPdfIdRef = useRef<string | null>(null);
+  const restoreReleaseRafRef = useRef<number | null>(null);
+  const renderedWidthRef = useRef<number>(768);
+  const liveAnchorRef = useRef<{ page: number; yRatio: number }>({ page: 1, yRatio: 0 });
+  const pendingAnchorRef = useRef<{ page: number; yRatio: number } | null>(null);
+  const recentJumpAnchorRef = useRef<{
+    anchor: { page: number; yRatio: number };
+    expiresAt: number;
+  } | null>(null);
+  const lastLocalPersistTsRef = useRef<number>(0);
+  const lastSeenRemoteTsRef = useRef<number>(0);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [totalPages, setTotalPages] = useState<number>(pdf.totalPages ?? 0);
@@ -253,38 +265,114 @@ export function PdfReaderView({
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const totalPagesRef = useRef(totalPages);
+  totalPagesRef.current = totalPages;
+  const pdfIdRef = useRef(pdf.id);
+  pdfIdRef.current = pdf.id;
+
   const pdfState = useRssStore((s) => s.articleStates[pdf.id]);
-  const initialPosition = useMemo(
-    () => useRssStore.getState().articleStates[pdf.id]?.pdfPosition,
-    [pdf.id]
-  );
-  const initialReadPct = useMemo(
-    () => useRssStore.getState().articleStates[pdf.id]?.readPercentage ?? 0,
-    [pdf.id]
-  );
+  const [checkpointState, setCheckpointState] = useState<{
+    position: PdfPosition | undefined;
+    readPercentage: number;
+    ts: number;
+  }>(() => {
+    const initial = useRssStore.getState().articleStates[pdf.id];
+    const ts = initial?.pdfPositionTs ?? initial?.updatedAt ?? 0;
+    lastSeenRemoteTsRef.current = ts;
+    return {
+      position: initial?.pdfPosition,
+      readPercentage: initial?.readPercentage ?? 0,
+      ts,
+    };
+  });
 
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageInput, setPageInput] = useState<string>('1');
   const [dismissedForPdfId, setDismissedForPdfId] = useState<string | null>(null);
   const [isContainerScrolledDown, setIsContainerScrolledDown] = useState<boolean>(false);
 
-  // Measure scroll container width for Fit Width scaling
+  const scheduleReleaseRestore = useCallback(() => {
+    if (restoreReleaseRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(restoreReleaseRafRef.current);
+      restoreReleaseRafRef.current = null;
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      restoreReleaseRafRef.current = requestAnimationFrame(() => {
+        restoreReleaseRafRef.current = null;
+        isRestoringRef.current = false;
+      });
+    } else {
+      isRestoringRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (restoreReleaseRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(restoreReleaseRafRef.current);
+      }
+    };
+  }, []);
+
+  const captureAnchorForRelayout = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (
+      !el ||
+      loadingRef.current ||
+      totalPagesRef.current <= 0 ||
+      restoredForPdfIdRef.current !== pdfIdRef.current ||
+      pendingAnchorRef.current
+    ) {
+      return;
+    }
+    const activeJump = recentJumpAnchorRef.current;
+    let anchor: { page: number; yRatio: number } | null = null;
+    if (activeJump && Date.now() <= activeJump.expiresAt) {
+      anchor = activeJump.anchor;
+    } else if (liveAnchorRef.current.page > 1 || liveAnchorRef.current.yRatio > 0) {
+      anchor = { ...liveAnchorRef.current };
+    } else if (el.scrollTop > 0) {
+      const measured = measurePdfViewportPosition(el, totalPagesRef.current)?.position;
+      anchor = measured ? { page: measured.page, yRatio: measured.yRatio } : null;
+    }
+    if (anchor) {
+      pendingAnchorRef.current = anchor;
+      recentJumpAnchorRef.current = { anchor, expiresAt: Date.now() + 1500 };
+      isRestoringRef.current = true;
+    }
+  }, []);
+
+  // Measure scroll container width for Fit Width scaling and preserve current page on rotation/resize
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     const updateWidth = () => {
-      if (el.clientWidth > 0) {
-        setContainerWidth(el.clientWidth);
-      }
+      const nextWidth = el.clientWidth;
+      if (nextWidth <= 0) return;
+      setContainerWidth((prevWidth) => {
+        if (prevWidth === nextWidth) return prevWidth;
+        captureAnchorForRelayout();
+        return nextWidth;
+      });
     };
     updateWidth();
 
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateWidth);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+    window.addEventListener('resize', updateWidth);
+    window.addEventListener('orientationchange', updateWidth);
+
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : null;
+    observer?.observe(el);
+
+    return () => {
+      window.removeEventListener('resize', updateWidth);
+      window.removeEventListener('orientationchange', updateWidth);
+      observer?.disconnect();
+    };
+  }, [captureAnchorForRelayout]);
 
   // Load PDF document via native range transport (Android) or byte-range streaming URL (Tauri/Web)
   useEffect(() => {
@@ -297,8 +385,22 @@ export function PdfReaderView({
     setPdfDoc(null);
     setPageDims({});
     restoredForPdfIdRef.current = null;
+    pendingAnchorRef.current = null;
+    recentJumpAnchorRef.current = null;
+    liveAnchorRef.current = { page: 1, yRatio: 0 };
+    lastLocalPersistTsRef.current = 0;
+
+    const initial = useRssStore.getState().articleStates[pdf.id];
+    const initialTs = initial?.pdfPositionTs ?? initial?.updatedAt ?? 0;
+    lastSeenRemoteTsRef.current = initialTs;
+    setCheckpointState({
+      position: initial?.pdfPosition,
+      readPercentage: initial?.readPercentage ?? 0,
+      ts: initialTs,
+    });
 
     const adapter = getPlatformAdapter();
+    void syncRemoteStateFromDisk(adapter).catch(() => {});
     const targetUri = pdf.absoluteUri ?? pdf.filePath;
 
     const load = async () => {
@@ -384,17 +486,54 @@ export function PdfReaderView({
   }, [pdf.id]);
 
   const handlePositionChange = useCallback((position: PdfPosition) => {
+    liveAnchorRef.current = { page: position.page, yRatio: position.yRatio };
     setCurrentPage(position.page);
     setPageInput(String(position.page));
   }, []);
 
-  const { flushCurrentPosition } = usePdfReadTracker(scrollContainerRef, pdf.id, {
-    totalPages,
-    enabled: !loading && !loadError && totalPages > 0,
-    progressBarRef,
-    isRestoringRef,
-    onPositionChange: handlePositionChange,
-  });
+  const shouldIgnoreTrackerScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return false;
+    return el.clientWidth > 0 && el.clientWidth !== renderedWidthRef.current;
+  }, []);
+
+  const handleLocalPersist = useCallback((ts: number) => {
+    lastLocalPersistTsRef.current = ts;
+    lastSeenRemoteTsRef.current = Math.max(lastSeenRemoteTsRef.current, ts);
+  }, []);
+
+  const { flushCurrentPosition, syncExternalPosition } = usePdfReadTracker(
+    scrollContainerRef,
+    pdf.id,
+    {
+      totalPages,
+      enabled: !loading && !loadError && totalPages > 0,
+      progressBarRef,
+      isRestoringRef,
+      shouldIgnoreScroll: shouldIgnoreTrackerScroll,
+      onLocalPersist: handleLocalPersist,
+      onPositionChange: handlePositionChange,
+    }
+  );
+
+  // Pick up newer Mac/remote checkpoints synced while the reader is open or loading
+  useEffect(() => {
+    if (!pdfState?.pdfPosition) return;
+    const incomingTs = pdfState.pdfPositionTs ?? pdfState.updatedAt ?? 0;
+    if (
+      incomingTs > lastSeenRemoteTsRef.current &&
+      incomingTs !== lastLocalPersistTsRef.current
+    ) {
+      lastSeenRemoteTsRef.current = incomingTs;
+      setCheckpointState({
+        position: pdfState.pdfPosition,
+        readPercentage: pdfState.readPercentage ?? 0,
+        ts: incomingTs,
+      });
+      setDismissedForPdfId((prev) => (prev === pdf.id ? null : prev));
+      syncExternalPosition(pdfState.pdfPosition, pdfState.readPercentage ?? 0);
+    }
+  }, [pdf.id, pdfState, syncExternalPosition]);
 
   const { flushSession } = useActiveReadingTimer({
     itemId: pdf.id,
@@ -421,7 +560,19 @@ export function PdfReaderView({
       const next = new Set<number>([safe]);
       if (safe - 1 >= 1) next.add(safe - 1);
       if (safe + 1 <= totalPages) next.add(safe + 1);
-      setActivePages(next);
+      setActivePages((prev) => {
+        if (prev.size === next.size) {
+          let identical = true;
+          for (const item of next) {
+            if (!prev.has(item)) {
+              identical = false;
+              break;
+            }
+          }
+          if (identical) return prev;
+        }
+        return next;
+      });
     },
     [totalPages]
   );
@@ -432,15 +583,23 @@ export function PdfReaderView({
       const targetPage = Math.min(totalPages, Math.max(1, Math.trunc(requestedPage)));
       const container = scrollContainerRef.current;
       const wrapper = container?.querySelector<HTMLElement>(`[data-page="${targetPage}"]`);
+      isRestoringRef.current = true;
+      liveAnchorRef.current = { page: targetPage, yRatio: 0 };
+      recentJumpAnchorRef.current = {
+        anchor: { page: targetPage, yRatio: 0 },
+        expiresAt: Date.now() + 1500,
+      };
       if (container && wrapper) {
         container.scrollTop = wrapper.offsetTop;
+        setIsContainerScrolledDown(container.scrollTop > 200);
       }
       setCurrentPage(targetPage);
       setPageInput(String(targetPage));
       seedActivePagesAround(targetPage);
       void flushCurrentPosition(targetPage, 0);
+      scheduleReleaseRestore();
     },
-    [flushCurrentPosition, seedActivePagesAround, totalPages]
+    [flushCurrentPosition, scheduleReleaseRestore, seedActivePagesAround, totalPages]
   );
 
   // Keyboard shortcuts: Escape to close, Left/Right arrows to change page
@@ -474,12 +633,78 @@ export function PdfReaderView({
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    pendingAnchorRef.current = null;
+    recentJumpAnchorRef.current = null;
+    liveAnchorRef.current = { page: 1, yRatio: 0 };
     container.scrollTop = 0;
     setIsContainerScrolledDown(false);
     setCurrentPage(1);
     setPageInput('1');
     seedActivePagesAround(1);
   }, [loading, pdf.id, pdfDoc, seedActivePagesAround, totalPages]);
+
+  // Cancel any recent-jump/rotation re-anchoring as soon as the user manually scrolls or touches
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const clearRecentAnchor = () => {
+      recentJumpAnchorRef.current = null;
+    };
+    container.addEventListener('wheel', clearRecentAnchor, { passive: true });
+    container.addEventListener('pointerdown', clearRecentAnchor, { passive: true });
+    container.addEventListener('touchstart', clearRecentAnchor, { passive: true });
+    return () => {
+      container.removeEventListener('wheel', clearRecentAnchor);
+      container.removeEventListener('pointerdown', clearRecentAnchor);
+      container.removeEventListener('touchstart', clearRecentAnchor);
+    };
+  }, [loading, pdf.id]);
+
+  // Synchronously preserve (page, yRatio) across orientation/width changes, zoom changes, and async page dimension updates
+  useLayoutEffect(() => {
+    renderedWidthRef.current = containerWidth;
+    const container = scrollContainerRef.current;
+    if (!container || loading || totalPages <= 0 || restoredForPdfIdRef.current !== pdf.id) {
+      return;
+    }
+
+    const activeRecentJump =
+      recentJumpAnchorRef.current && Date.now() <= recentJumpAnchorRef.current.expiresAt
+        ? recentJumpAnchorRef.current.anchor
+        : null;
+    const anchor = pendingAnchorRef.current ?? activeRecentJump;
+    if (!anchor) return;
+
+    pendingAnchorRef.current = null;
+    const targetPage = Math.min(totalPages, Math.max(1, anchor.page));
+    const wrapper = container.querySelector<HTMLElement>(`[data-page="${targetPage}"]`);
+    if (!wrapper || wrapper.offsetHeight <= 0) {
+      scheduleReleaseRestore();
+      return;
+    }
+
+    isRestoringRef.current = true;
+    const targetTop =
+      targetPage === 1 && anchor.yRatio <= 0 && container.scrollTop === 0
+        ? 0
+        : wrapper.offsetTop + anchor.yRatio * wrapper.offsetHeight;
+    container.scrollTop = targetTop;
+    liveAnchorRef.current = { page: targetPage, yRatio: anchor.yRatio };
+    setCurrentPage(targetPage);
+    setPageInput(String(targetPage));
+    setIsContainerScrolledDown(container.scrollTop > 200);
+    seedActivePagesAround(targetPage);
+    scheduleReleaseRestore();
+  }, [
+    containerWidth,
+    loading,
+    pageDims,
+    pdf.id,
+    scheduleReleaseRestore,
+    seedActivePagesAround,
+    totalPages,
+    zoomMode,
+  ]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -493,12 +718,18 @@ export function PdfReaderView({
   }, [loading, pdf.id]);
 
   const jumpToCheckpoint = useCallback(() => {
-    if (!initialPosition || totalPages <= 0) return;
+    const targetPosition = checkpointState.position;
+    if (!targetPosition || totalPages <= 0) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
-    const targetPage = Math.min(totalPages, Math.max(1, initialPosition.page));
+    const targetPage = Math.min(totalPages, Math.max(1, targetPosition.page));
     isRestoringRef.current = true;
+    liveAnchorRef.current = { page: targetPage, yRatio: targetPosition.yRatio };
+    recentJumpAnchorRef.current = {
+      anchor: { page: targetPage, yRatio: targetPosition.yRatio },
+      expiresAt: Date.now() + 1500,
+    };
     seedActivePagesAround(targetPage);
     setDismissedForPdfId(pdf.id);
     setCurrentPage(targetPage);
@@ -507,18 +738,26 @@ export function PdfReaderView({
     const wrapper = container.querySelector<HTMLElement>(`[data-page="${targetPage}"]`);
     if (wrapper) {
       container.scrollTop =
-        wrapper.offsetTop + initialPosition.yRatio * wrapper.offsetHeight;
+        wrapper.offsetTop + targetPosition.yRatio * wrapper.offsetHeight;
       setIsContainerScrolledDown(container.scrollTop > 200);
     }
-    void flushCurrentPosition(targetPage, initialPosition.yRatio);
-
-    requestAnimationFrame(() => {
-      isRestoringRef.current = false;
-    });
-  }, [flushCurrentPosition, initialPosition, pdf.id, seedActivePagesAround, totalPages]);
+    void flushCurrentPosition(targetPage, targetPosition.yRatio);
+    scheduleReleaseRestore();
+  }, [
+    checkpointState.position,
+    flushCurrentPosition,
+    pdf.id,
+    scheduleReleaseRestore,
+    seedActivePagesAround,
+    totalPages,
+  ]);
 
   const scrollToTop = useCallback(() => {
     const container = scrollContainerRef.current;
+    isRestoringRef.current = true;
+    pendingAnchorRef.current = null;
+    recentJumpAnchorRef.current = null;
+    liveAnchorRef.current = { page: 1, yRatio: 0 };
     if (container) {
       container.scrollTop = 0;
     }
@@ -527,7 +766,8 @@ export function PdfReaderView({
     setPageInput('1');
     seedActivePagesAround(1);
     void flushCurrentPosition(1, 0);
-  }, [flushCurrentPosition, seedActivePagesAround]);
+    scheduleReleaseRestore();
+  }, [flushCurrentPosition, scheduleReleaseRestore, seedActivePagesAround]);
 
   // Single IntersectionObserver maintaining visible pages ± 1 neighbor
   useEffect(() => {
@@ -541,7 +781,7 @@ export function PdfReaderView({
     const updateActiveWindow = () => {
       const next = new Set<number>();
       if (visiblePages.size === 0) {
-        const seed = Math.min(totalPages, Math.max(1, currentPage));
+        const seed = Math.min(totalPages, Math.max(1, liveAnchorRef.current.page));
         next.add(seed);
         if (seed - 1 >= 1) next.add(seed - 1);
         if (seed + 1 <= totalPages) next.add(seed + 1);
@@ -645,6 +885,14 @@ export function PdfReaderView({
     [containerWidth, defaultDim, pageDims, zoomMode]
   );
 
+  const changeZoomMode = useCallback(
+    (nextMode: PdfZoomMode) => {
+      captureAnchorForRelayout();
+      setZoomMode(nextMode);
+    },
+    [captureAnchorForRelayout]
+  );
+
   const stepZoom = useCallback(
     (direction: -1 | 1) => {
       if (zoomMode === 'fit') {
@@ -652,12 +900,12 @@ export function PdfReaderView({
           (Math.max(240, containerWidth - 32) / Math.max(1, defaultDim.width)) * 100;
         if (direction === 1) {
           const next = NUMERIC_ZOOM_PRESETS.find((z) => Number(z) > fitPct + 5);
-          setZoomMode(next ?? '250');
+          changeZoomMode(next ?? '250');
         } else {
           const lower = [...NUMERIC_ZOOM_PRESETS]
             .reverse()
             .find((z) => Number(z) < fitPct - 5);
-          setZoomMode(lower ?? '50');
+          changeZoomMode(lower ?? '50');
         }
         return;
       }
@@ -666,16 +914,16 @@ export function PdfReaderView({
         zoomMode as (typeof NUMERIC_ZOOM_PRESETS)[number]
       );
       if (idx === -1) {
-        setZoomMode('100');
+        changeZoomMode('100');
         return;
       }
       const nextIdx = Math.min(
         NUMERIC_ZOOM_PRESETS.length - 1,
         Math.max(0, idx + direction)
       );
-      setZoomMode(NUMERIC_ZOOM_PRESETS[nextIdx]);
+      changeZoomMode(NUMERIC_ZOOM_PRESETS[nextIdx]);
     },
-    [containerWidth, defaultDim.width, zoomMode]
+    [changeZoomMode, containerWidth, defaultDim.width, zoomMode]
   );
 
   const handleJumpSubmit = (e: FormEvent) => {
@@ -694,20 +942,22 @@ export function PdfReaderView({
   const isSaved = pdfState?.isSaved ?? false;
   const isArchived = pdfState?.isArchived ?? false;
   const isNotInterested = pdfState?.isNotInterested ?? false;
+  const checkpointPos = checkpointState.position;
+  const checkpointPct = checkpointState.readPercentage;
   const hasCheckpoint =
     !loading &&
     !loadError &&
     totalPages > 0 &&
-    initialReadPct < 100 &&
-    Boolean(initialPosition && (initialPosition.page > 1 || initialPosition.yRatio > 0.02));
+    checkpointPct < 100 &&
+    Boolean(checkpointPos && (checkpointPos.page > 1 || checkpointPos.yRatio > 0.02));
   const checkpointDismissed = dismissedForPdfId === pdf.id;
-  const checkpointPage = initialPosition
-    ? Math.min(totalPages, Math.max(1, initialPosition.page))
+  const checkpointPage = checkpointPos
+    ? Math.min(totalPages, Math.max(1, checkpointPos.page))
     : 1;
   const checkpointLabel =
     hasCheckpoint && !checkpointDismissed
-      ? initialReadPct > 0
-        ? `Previous checkpoint (p. ${checkpointPage} · ${initialReadPct}%)`
+      ? checkpointPct > 0
+        ? `Previous checkpoint (p. ${checkpointPage} · ${checkpointPct}%)`
         : `Previous checkpoint (p. ${checkpointPage})`
       : null;
   const showBackToTop =
@@ -793,7 +1043,7 @@ export function PdfReaderView({
               <select
                 aria-label="PDF zoom level"
                 value={zoomMode}
-                onChange={(e) => setZoomMode(e.target.value as PdfZoomMode)}
+                onChange={(e) => changeZoomMode(e.target.value as PdfZoomMode)}
                 className="bg-transparent px-1 py-1 text-xs font-medium text-slate-700 focus:outline-none dark:text-slate-300"
               >
                 {ZOOM_OPTIONS.map((opt) => (
@@ -849,6 +1099,7 @@ export function PdfReaderView({
         <div
           ref={scrollContainerRef}
           data-testid="pdf-scroll-container"
+          style={{ overflowAnchor: 'none' }}
           className="relative flex-1 overflow-auto px-4 py-6 pb-24"
         >
           {loading && (

@@ -14,6 +14,8 @@ export interface UsePdfReadTrackerOptions {
   progressBarRef?: RefObject<HTMLElement | null>;
   adapter?: PlatformAdapter;
   isRestoringRef?: MutableRefObject<boolean>;
+  shouldIgnoreScroll?: () => boolean;
+  onLocalPersist?: (ts: number, snapshot: PdfSnapshot) => void;
   onPositionChange?: (position: PdfPosition, readPercentage: number) => void;
 }
 
@@ -137,6 +139,7 @@ export function usePdfReadTracker(
   options: UsePdfReadTrackerOptions
 ): {
   flushCurrentPosition: (explicitPage?: number, explicitYRatio?: number) => Promise<void>;
+  syncExternalPosition: (position: PdfPosition, readPercentage: number) => void;
 } {
   const {
     totalPages,
@@ -144,11 +147,18 @@ export function usePdfReadTracker(
     progressBarRef,
     adapter,
     isRestoringRef,
+    shouldIgnoreScroll,
+    onLocalPersist,
     onPositionChange,
   } = options;
 
   const onPositionChangeRef = useRef(onPositionChange);
   onPositionChangeRef.current = onPositionChange;
+  const shouldIgnoreScrollRef = useRef(shouldIgnoreScroll);
+  shouldIgnoreScrollRef.current = shouldIgnoreScroll;
+  const onLocalPersistRef = useRef(onLocalPersist);
+  onLocalPersistRef.current = onLocalPersist;
+  const throttledCancelRef = useRef<(() => void) | null>(null);
 
   const latestSnapshotRef = useRef<PdfSnapshot | null>(null);
   const lastPersistedRef = useRef<{
@@ -190,6 +200,9 @@ export function usePdfReadTracker(
         readPercentage: snapshot.readPercentage,
       };
 
+      const ts = Date.now();
+      onLocalPersistRef.current?.(ts, snapshot);
+
       const activeAdapter = adapter ?? getPlatformAdapter();
       try {
         await appendStateEvent(activeAdapter, {
@@ -198,13 +211,26 @@ export function usePdfReadTracker(
           feedId: 'pdf',
           readPercentage: snapshot.readPercentage,
           pdfPosition: snapshot.position,
-          ts: Date.now(),
+          ts,
         });
       } catch {
         // Non-fatal: Zustand already updated optimistically
       }
     },
     [adapter, pdfId]
+  );
+
+  const syncExternalPosition = useCallback(
+    (position: PdfPosition, readPercentage: number) => {
+      throttledCancelRef.current?.();
+      latestSnapshotRef.current = null;
+      lastPersistedRef.current = {
+        page: position.page,
+        yRatioRounded: Math.round(position.yRatio * 10000) / 10000,
+        readPercentage,
+      };
+    },
+    []
   );
 
   const flushCurrentPosition = useCallback(
@@ -241,7 +267,7 @@ export function usePdfReadTracker(
     let cancelled = false;
 
     const computeAndPersist = () => {
-      if (cancelled || isRestoringRef?.current) return;
+      if (cancelled || isRestoringRef?.current || shouldIgnoreScrollRef.current?.()) return;
       const snapshot = measurePdfViewportPosition(container, totalPages);
       if (!snapshot) return;
       latestSnapshotRef.current = snapshot;
@@ -253,9 +279,10 @@ export function usePdfReadTracker(
     };
 
     const throttledScroll = throttle(computeAndPersist, 1000);
+    throttledCancelRef.current = throttledScroll.cancel;
 
     const handleScroll = () => {
-      if (isRestoringRef?.current) return;
+      if (isRestoringRef?.current || shouldIgnoreScrollRef.current?.()) return;
       const snapshot = measurePdfViewportPosition(container, totalPages);
       if (snapshot) {
         latestSnapshotRef.current = snapshot;
@@ -268,7 +295,13 @@ export function usePdfReadTracker(
     };
 
     const flush = () => {
-      if (isRestoringRef?.current || !latestSnapshotRef.current) return;
+      if (
+        isRestoringRef?.current ||
+        shouldIgnoreScrollRef.current?.() ||
+        !latestSnapshotRef.current
+      ) {
+        return;
+      }
       throttledScroll.cancel();
       const snapshot =
         measurePdfViewportPosition(container, totalPages) ??
@@ -308,10 +341,15 @@ export function usePdfReadTracker(
     return () => {
       cancelled = true;
       throttledScroll.cancel();
+      if (throttledCancelRef.current === throttledScroll.cancel) {
+        throttledCancelRef.current = null;
+      }
       // Prefer live DOM if still mounted, otherwise flush the last known mounted snapshot
       // Skip if user never scrolled or jumped in this session so saved checkpoints are preserved
       const snapshot =
-        !isRestoringRef?.current && latestSnapshotRef.current
+        !isRestoringRef?.current &&
+        !shouldIgnoreScrollRef.current?.() &&
+        latestSnapshotRef.current
           ? (measurePdfViewportPosition(container, totalPages) ?? latestSnapshotRef.current)
           : null;
       if (snapshot) {
@@ -333,5 +371,5 @@ export function usePdfReadTracker(
     totalPages,
   ]);
 
-  return { flushCurrentPosition };
+  return { flushCurrentPosition, syncExternalPosition };
 }

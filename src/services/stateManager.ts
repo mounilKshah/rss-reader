@@ -751,11 +751,23 @@ export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<vo
   store.setInitialized(true);
 }
 
+export async function syncRemoteStateFromDisk(adapter: PlatformAdapter): Promise<void> {
+  const articleStates = await loadStateFromDisk(adapter);
+  if (Object.keys(articleStates).length > 0) {
+    useRssStore.getState().mergeArticleStates(articleStates);
+  }
+}
+
 export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): Promise<void> {
-  const [feeds, articles, articleStates, sessions, clusters, pdfs] = await Promise.all([
+  const statePromise = loadStateFromDisk(adapter).then((articleStates) => {
+    useRssStore.getState().setArticleStates(articleStates);
+    return articleStates;
+  });
+
+  const [feeds, articles, , sessions, clusters, pdfs] = await Promise.all([
     loadFeedsFromDisk(adapter),
     loadArticlesFromDisk(adapter),
-    loadStateFromDisk(adapter),
+    statePromise,
     loadSessionsFromDisk(adapter).catch(() => []),
     loadClustersFromDisk(adapter),
     indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
@@ -765,7 +777,6 @@ export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): 
   store.setFeeds(feeds);
   store.setArticles(articles);
   store.setPdfs(pdfs);
-  store.setArticleStates(articleStates);
   store.setSessions(sessions);
   store.setClusters(clusters);
 }

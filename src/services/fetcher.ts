@@ -3,7 +3,7 @@ import { XMLParser } from 'fast-xml-parser';
 import type { PlatformAdapter } from '../platform/adapter';
 import { useRssStore } from '../store/useRssStore';
 import type { Article, ArticleState, Feed, StateEvent } from '../types/rss';
-import { normalizeAuthor } from '../utils/format';
+import { countWords, normalizeAuthor } from '../utils/format';
 import { computeArticleId, computeFeedId, normalizeFeedUrl } from '../utils/hash';
 import { isSafeHttpUrl, stripHtmlToText } from '../utils/sanitize';
 import type { ParsedOpmlFeed } from './opml';
@@ -561,6 +561,9 @@ async function buildAndPersistArticle(
     contentHtml = `<p>${summarySource}</p>`;
   }
 
+  const summary = truncateSummary(summarySource || item.title);
+  const wordCount = countWords(contentHtml || summary);
+
   const article: Article = {
     id: articleId,
     feedId: feed.id,
@@ -568,8 +571,9 @@ async function buildAndPersistArticle(
     url: item.url,
     title: item.title,
     ...(author ? { author } : {}),
-    summary: truncateSummary(summarySource || item.title),
+    summary,
     contentHtml,
+    wordCount,
     publishedAt: item.publishedAt,
     fetchedAt,
   };

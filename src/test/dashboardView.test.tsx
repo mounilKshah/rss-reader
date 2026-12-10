@@ -25,6 +25,7 @@ vi.mock('@capacitor/app', () => ({
 }));
 
 import App from '../App';
+import { DashboardView } from '../components/DashboardView';
 import { getPlatformAdapter, resetPlatformAdapterForTests } from '../platform';
 import { formatLocalDateKey, resetSessionManagerStateForTests } from '../services/sessionManager';
 import { resetMaintenanceStateForTests } from '../services/stateManager';
@@ -189,5 +190,53 @@ describe('DashboardView & App Dashboard tab integration', () => {
         'page'
       );
     });
+  });
+
+  it('uses fixed-height scrollable containers for day detail and reading progress lists on phone and mac UI', () => {
+    const now = new Date(2026, 11, 8, 12, 0, 0);
+    const todayKey = formatLocalDateKey(now.getTime());
+
+    const sessions = Array.from({ length: 12 }, (_, idx) => ({
+      id: `sess-${String(idx).padStart(8, '0')}`,
+      ts: now.getTime() - idx * 60_000,
+      date: todayKey,
+      deviceId: 'mac',
+      itemId: `book-${idx}`,
+      itemType: 'pdf' as const,
+      title: `Tracked Book ${idx + 1}`,
+      sourceName: 'PDF',
+      durationSec: 600,
+      startPct: 10,
+      endPct: idx % 2 === 0 ? 50 : 96,
+    }));
+
+    useRssStore.setState({
+      sessions,
+      pdfs: Array.from({ length: 12 }, (_, idx) => ({
+        id: `book-${idx}`,
+        fileName: `book-${idx}.pdf`,
+        title: `Tracked Book ${idx + 1}`,
+        filePath: `pdfs/book-${idx}.pdf`,
+        fileSize: 1024,
+        mtimeMs: now.getTime(),
+        addedAt: now.getTime(),
+      })),
+    });
+
+    render(<DashboardView initialDate={now} onOpenItem={vi.fn()} />);
+
+    const dayDetailList = screen.getByTestId('day-detail-list');
+    expect(dayDetailList).toHaveClass('h-72', 'sm:h-80', 'lg:h-[22rem]', 'overflow-y-auto');
+    expect(dayDetailList).not.toHaveClass('flex-1');
+
+    const progressList = screen.getByTestId('reading-progress-list');
+    expect(progressList).toHaveClass('h-80', 'sm:h-96', 'overflow-y-auto');
+
+    // Empty filter state keeps the fixed-height scroll container intact
+    fireEvent.change(screen.getByLabelText('Search reading progress'), {
+      target: { value: 'nonexistent-book-query' },
+    });
+    expect(screen.getByText('No tracked reading items match the current filters.')).toBeInTheDocument();
+    expect(screen.getByTestId('reading-progress-list')).toHaveClass('h-80', 'sm:h-96', 'overflow-y-auto');
   });
 });

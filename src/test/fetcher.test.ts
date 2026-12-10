@@ -124,6 +124,7 @@ describe('RSS fetcher and Readability full-text extractor', () => {
     const shortPost = firstPoll.newArticles.find((a) => a.title === 'Short Snippet Post');
     expect(shortPost).toBeDefined();
     expect(shortPost?.contentHtml).toContain('LSM trees');
+    expect(shortPost?.wordCount).toBeGreaterThan(100);
 
     // Only short-post should have triggered a full-text fetch (not full-post)
     expect(httpSpy).toHaveBeenCalledTimes(2);
@@ -132,6 +133,9 @@ describe('RSS fetcher and Readability full-text extractor', () => {
     const firstId = firstPoll.newArticles[0].id;
     const savedRaw = await adapter.readTextFile(`articles/${firstId}.json`);
     expect(savedRaw).not.toBeNull();
+    const persisted = JSON.parse(savedRaw!) as { wordCount?: number };
+    expect(typeof persisted.wordCount).toBe('number');
+    expect(persisted.wordCount).toBeGreaterThan(0);
 
     // Conditional GET 304 Not Modified skips parsing
     httpSpy.mockResolvedValueOnce({ status: 304, body: '', headers: {} });

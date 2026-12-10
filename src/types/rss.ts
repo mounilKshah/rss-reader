@@ -36,6 +36,7 @@ export interface Article {
   author?: string;      // Normalized author name (email wrappers stripped)
   summary: string;      // Plaintext snippet (~500 chars)
   contentHtml: string;  // Full RSS content or Readability-extracted HTML
+  wordCount?: number;   // Word count computed on ingest (optional for older articles on disk)
   publishedAt: number;  // Epoch ms (defaults to fetchedAt for manual URLs if absent)
   fetchedAt: number;    // Epoch ms
 }

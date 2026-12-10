@@ -54,11 +54,13 @@ describe('articleSaver standalone URL ingestion', () => {
     expect(result.article.author).toBe('Ada Lovelace');
     expect(result.article.sourceName).toBe('Local-First Journal');
     expect(result.article.contentHtml).toContain('append-only NDJSON state logs');
+    expect(result.article.wordCount).toBeGreaterThan(100);
     expect(result.article.publishedAt).toBe(result.article.fetchedAt);
 
     // Written to immutable articles/<id>.json
     const savedArticleJson = await adapter.readTextFile(`articles/${expectedId}.json`);
     expect(savedArticleJson).not.toBeNull();
+    expect(JSON.parse(savedArticleJson!).wordCount).toBe(result.article.wordCount);
 
     // Appended initial StateEvent with isSaved: true
     const ndjson = await adapter.readTextFile('state/mac.ndjson');

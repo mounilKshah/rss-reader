@@ -322,9 +322,12 @@ export function DashboardView({ onOpenItem, initialDate }: DashboardViewProps) {
             </span>
           </div>
 
-          <div className="mt-3 flex-1 space-y-2.5 overflow-y-auto">
+          <div
+            data-testid="day-detail-list"
+            className="mt-3 h-72 space-y-2.5 overflow-y-auto overscroll-contain pr-1 sm:h-80 lg:h-[22rem]"
+          >
             {dayDetailItems.length === 0 ? (
-              <div className="flex h-40 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <div className="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 No active reading logged for this day.
               </div>
             ) : (
@@ -479,9 +482,12 @@ export function DashboardView({ onOpenItem, initialDate }: DashboardViewProps) {
           />
         </div>
 
-        <div className="mt-4 space-y-2.5">
+        <div
+          data-testid="reading-progress-list"
+          className="mt-4 h-80 space-y-2.5 overflow-y-auto overscroll-contain pr-1 sm:h-96"
+        >
           {progressItems.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
               No tracked reading items match the current filters.
             </div>
           ) : (

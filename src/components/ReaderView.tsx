@@ -19,7 +19,14 @@ import {
 } from '../services/clusteringAlgorithm';
 import { useRssStore } from '../store/useRssStore';
 import type { Article } from '../types/rss';
-import { estimateReadMinutes, formatDateTime, getDomain, normalizeAuthor } from '../utils/format';
+import {
+  estimateRemainingMinutes,
+  formatDateTime,
+  getArticleWordCount,
+  getDomain,
+  normalizeAuthor,
+  wordsToReadMinutes,
+} from '../utils/format';
 import { isSafeHttpUrl, sanitizeArticleHtml } from '../utils/sanitize';
 import { ReaderScrollControls } from './ReaderScrollControls';
 
@@ -146,7 +153,13 @@ export function ReaderView({
   const isSaved = articleState?.isSaved ?? false;
   const isArchived = articleState?.isArchived ?? false;
   const isNotInterested = articleState?.isNotInterested ?? false;
-  const readMins = estimateReadMinutes(article.contentHtml || article.summary);
+  const wordCount = useMemo(
+    () => getArticleWordCount(article),
+    [article.wordCount, article.contentHtml, article.summary]
+  );
+  const readMins = wordsToReadMinutes(wordCount);
+  const remainingMins =
+    readPct > 0 && !isRead ? estimateRemainingMinutes(wordCount, readPct) : null;
   const safeExternalUrl = isSafeHttpUrl(article.url) ? article.url : null;
   const checkpointLabel =
     hasCheckpoint && !checkpointDismissed ? `Previous checkpoint (${initialReadPct}%)` : null;
@@ -213,6 +226,12 @@ export function ReaderView({
               <span>{formatDateTime(article.publishedAt)}</span>
               <span aria-hidden="true">·</span>
               <span>{readMins} min read</span>
+              {remainingMins !== null && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{remainingMins} min left</span>
+                </>
+              )}
             </div>
 
             <h1 className="mt-3 font-serif text-2xl font-bold leading-tight tracking-tight text-slate-950 dark:text-slate-50 sm:text-3xl">

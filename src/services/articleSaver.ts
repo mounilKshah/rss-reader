@@ -1,7 +1,7 @@
 import type { PlatformAdapter } from '../platform/adapter';
 import { useRssStore } from '../store/useRssStore';
 import type { Article } from '../types/rss';
-import { normalizeAuthor } from '../utils/format';
+import { countWords, normalizeAuthor } from '../utils/format';
 import { computeArticleId, normalizeArticleUrl } from '../utils/hash';
 import { stripHtmlToText } from '../utils/sanitize';
 import { isMacClusteringSupported, runMacClustering } from './clusterManager';
@@ -92,6 +92,9 @@ export async function saveArticleUrl(
   // Manually added articles sort by insertion time (fetchedAt) so they always appear on top
   const publishedAt = fetchedAt;
 
+  const summary = truncateSummary(summarySource);
+  const wordCount = countWords(contentHtml || summary);
+
   const article: Article = {
     id: articleId,
     feedId: MANUAL_FEED_ID,
@@ -100,8 +103,9 @@ export async function saveArticleUrl(
     url: normalizedUrl,
     title,
     ...(author ? { author } : {}),
-    summary: truncateSummary(summarySource),
+    summary,
     contentHtml,
+    wordCount,
     publishedAt,
     fetchedAt,
   };

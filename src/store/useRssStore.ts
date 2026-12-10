@@ -45,6 +45,7 @@ export interface RssStoreState {
   setPdfs: (pdfs: PdfDocument[]) => void;
   upsertPdf: (pdf: PdfDocument) => void;
   setArticleStates: (states: Record<string, ArticleState>) => void;
+  mergeArticleStates: (incoming: Record<string, ArticleState>) => void;
   applyStateEvent: (event: StateEvent) => void;
   setSessions: (sessions: ReadingSessionEvent[]) => void;
   appendSessionEvents: (events: ReadingSessionEvent[]) => void;
@@ -269,6 +270,71 @@ export const useRssStore = create<RssStoreState>((set) => ({
       return { pdfs: filtered };
     }),
   setArticleStates: (articleStates) => set({ articleStates }),
+  mergeArticleStates: (incoming) =>
+    set((state) => {
+      let changed = false;
+      const nextStates = { ...state.articleStates };
+      for (const [itemId, incomingState] of Object.entries(incoming)) {
+        const readPercentageTs = incomingState.readPercentageTs ?? incomingState.updatedAt;
+        const pdfPositionTs = incomingState.pdfPositionTs ?? incomingState.updatedAt;
+        const event: StateEvent = {
+          itemId,
+          articleId: incomingState.articleId,
+          itemType: incomingState.itemType,
+          feedId: incomingState.feedId,
+          ...(incomingState.readPercentage > 0 || readPercentageTs > 0
+            ? {
+                readPercentage: incomingState.readPercentage,
+                readPercentageTs,
+              }
+            : {}),
+          ...(incomingState.pdfPosition
+            ? {
+                pdfPosition: incomingState.pdfPosition,
+                pdfPositionTs,
+              }
+            : {}),
+          ...(incomingState.isSaved || incomingState.isSavedTs > 0
+            ? { isSaved: incomingState.isSaved, isSavedTs: incomingState.isSavedTs }
+            : {}),
+          ...(incomingState.isArchived || incomingState.isArchivedTs > 0
+            ? { isArchived: incomingState.isArchived, isArchivedTs: incomingState.isArchivedTs }
+            : {}),
+          ...(incomingState.isNotInterested || incomingState.isNotInterestedTs > 0
+            ? {
+                isNotInterested: incomingState.isNotInterested,
+                isNotInterestedTs: incomingState.isNotInterestedTs,
+              }
+            : {}),
+          ...(incomingState.isDeleted || (incomingState.isDeletedTs ?? 0) > 0
+            ? {
+                isDeleted: incomingState.isDeleted,
+                isDeletedTs: incomingState.isDeletedTs ?? incomingState.updatedAt,
+              }
+            : {}),
+          ts: incomingState.updatedAt,
+        };
+        const existing = nextStates[itemId];
+        const folded = foldStateEvent(existing, event);
+        if (
+          !existing ||
+          folded.updatedAt !== existing.updatedAt ||
+          folded.readPercentage !== existing.readPercentage ||
+          folded.readPercentageTs !== existing.readPercentageTs ||
+          folded.pdfPositionTs !== existing.pdfPositionTs ||
+          folded.pdfPosition?.page !== existing.pdfPosition?.page ||
+          folded.pdfPosition?.yRatio !== existing.pdfPosition?.yRatio ||
+          folded.isSaved !== existing.isSaved ||
+          folded.isArchived !== existing.isArchived ||
+          folded.isNotInterested !== existing.isNotInterested ||
+          folded.isDeleted !== existing.isDeleted
+        ) {
+          nextStates[itemId] = folded;
+          changed = true;
+        }
+      }
+      return changed ? { articleStates: nextStates } : state;
+    }),
   applyStateEvent: (event) =>
     set((state) => {
       const itemId = resolveEventItemId(event);

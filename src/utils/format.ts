@@ -36,11 +36,94 @@ export function getDomain(rawUrl: string): string {
   }
 }
 
+export const WORDS_PER_MINUTE = 220;
+
+const BLOCK_OR_BREAK_TAG_REGEX =
+  /<\/?(?:p|div|br|hr|li|ul|ol|h[1-6]|blockquote|pre|tr|td|th|section|article|header|footer|aside|nav|figcaption|figure|dt|dd)\b[^>]*>/gi;
+
+/**
+ * Counts words in HTML or plain text, ignoring script/style blocks, decoding entities
+ * when DOMParser is available, and preserving word boundaries across block elements.
+ */
+export function countWords(htmlOrText: string): number {
+  if (!htmlOrText) return 0;
+
+  let text = htmlOrText.replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+  if (typeof DOMParser !== 'undefined' && /<\/?[a-z][^>]*>/i.test(text)) {
+    try {
+      const spaced = text.replace(BLOCK_OR_BREAK_TAG_REGEX, (tag) => ` ${tag} `);
+      const doc = new DOMParser().parseFromString(spaced, 'text/html');
+      doc.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
+      text = doc.body?.textContent ?? '';
+    } catch {
+      text = text.replace(/<[^>]*>/g, ' ');
+    }
+  } else {
+    text = text
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'");
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+export function wordsToReadMinutes(wordCount: number): number {
+  if (!Number.isFinite(wordCount) || wordCount <= 0) return 1;
+  return Math.max(1, Math.round(wordCount / WORDS_PER_MINUTE));
+}
+
 export function estimateReadMinutes(htmlOrText: string): number {
-  const plain = htmlOrText.replace(/<[^>]*>/g, ' ').trim();
-  if (!plain) return 1;
-  const words = plain.split(/\s+/).length;
-  return Math.max(1, Math.round(words / 220));
+  return wordsToReadMinutes(countWords(htmlOrText));
+}
+
+export function getArticleWordCount(article: {
+  wordCount?: number;
+  contentHtml?: string;
+  summary?: string;
+}): number {
+  if (
+    typeof article.wordCount === 'number' &&
+    Number.isFinite(article.wordCount) &&
+    article.wordCount >= 0
+  ) {
+    return Math.trunc(article.wordCount);
+  }
+  return countWords(article.contentHtml || article.summary || '');
+}
+
+export function getArticleReadMinutes(article: {
+  wordCount?: number;
+  contentHtml?: string;
+  summary?: string;
+}): number {
+  return wordsToReadMinutes(getArticleWordCount(article));
+}
+
+export function estimateRemainingMinutes(wordCount: number, readPercentage: number): number {
+  const totalMins = wordsToReadMinutes(wordCount);
+  const clampedPct = Math.max(
+    0,
+    Math.min(100, Number.isFinite(readPercentage) ? readPercentage : 0)
+  );
+  if (clampedPct <= 0) return totalMins;
+  if (clampedPct >= 100) return 0;
+  const remainingWords = Math.max(0, wordCount) * (1 - clampedPct / 100);
+  return Math.min(totalMins, Math.max(1, Math.round(remainingWords / WORDS_PER_MINUTE)));
+}
+
+export function getArticleRemainingMinutes(
+  article: { wordCount?: number; contentHtml?: string; summary?: string },
+  readPercentage: number
+): number {
+  return estimateRemainingMinutes(getArticleWordCount(article), readPercentage);
 }
 
 const EMAIL_ONLY_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;

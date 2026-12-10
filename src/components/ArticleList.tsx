@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookOpen,
   CheckCircle2,
+  Clock,
   EyeOff,
   FileText,
   Inbox,
@@ -21,11 +22,13 @@ import {
 } from '../services/clusteringAlgorithm';
 import type { ClusterFile, Feed, FeedItem, ReadingState } from '../types/rss';
 import {
-  estimateReadMinutes,
+  estimateRemainingMinutes,
   formatFileSize,
   formatRelativeTime,
+  getArticleWordCount,
   getDomain,
   normalizeAuthor,
+  wordsToReadMinutes,
 } from '../utils/format';
 import type { ViewFilter } from './FilterBar';
 
@@ -58,6 +61,39 @@ interface ArticleListProps {
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
   onOpenFeeds: () => void;
+}
+
+function ReadProgressBadge({
+  isRead,
+  readPct,
+  remainingMins = null,
+}: {
+  isRead: boolean;
+  readPct: number;
+  remainingMins?: number | null;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      {isRead ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+          <CheckCircle2 className="h-3 w-3" />
+          Read
+        </span>
+      ) : readPct > 0 ? (
+        <>
+          {remainingMins !== null && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              <Clock className="h-3 w-3" />
+              {remainingMins} min left
+            </span>
+          )}
+          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+            {readPct}%
+          </span>
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 function TriageButtons({
@@ -135,6 +171,7 @@ function ArticleCard({
   topic,
   isTopicFiltered,
   showTopicPill = true,
+  showTimeRemaining = false,
   onToggleFeedFilter,
   onToggleAuthorFilter,
   onToggleTopicFilter,
@@ -150,6 +187,7 @@ function ArticleCard({
   topic?: ResolvedArticleTopic;
   isTopicFiltered: boolean;
   showTopicPill?: boolean;
+  showTimeRemaining?: boolean;
   onToggleFeedFilter?: (feedId: string) => void;
   onToggleAuthorFilter?: (author: string) => void;
   onToggleTopicFilter?: (topicId: string) => void;
@@ -163,7 +201,15 @@ function ArticleCard({
   const sourceLabel = feedTitle || article.sourceName || getDomain(article.url);
   const readPct = state?.readPercentage ?? 0;
   const isRead = readPct >= 90;
-  const readMins = estimateReadMinutes(article.contentHtml || article.summary);
+  const wordCount = useMemo(
+    () => getArticleWordCount(article),
+    [article.wordCount, article.contentHtml, article.summary]
+  );
+  const readMins = wordsToReadMinutes(wordCount);
+  const remainingMins =
+    showTimeRemaining && readPct > 0 && !isRead
+      ? estimateRemainingMinutes(wordCount, readPct)
+      : null;
 
   return (
     <article
@@ -229,18 +275,7 @@ function ArticleCard({
           <span>{readMins} min read</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {isRead ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-              <CheckCircle2 className="h-3 w-3" />
-              Read
-            </span>
-          ) : readPct > 0 ? (
-            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
-              {readPct}%
-            </span>
-          ) : null}
-        </div>
+        <ReadProgressBadge isRead={isRead} readPct={readPct} remainingMins={remainingMins} />
       </div>
 
       <h3 className="mt-2 font-serif text-lg font-semibold leading-snug text-slate-950 group-hover:text-amber-800 dark:text-slate-50 dark:group-hover:text-amber-300">
@@ -361,18 +396,7 @@ function PdfCard({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {isRead ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-              <CheckCircle2 className="h-3 w-3" />
-              Read
-            </span>
-          ) : readPct > 0 ? (
-            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
-              {readPct}%
-            </span>
-          ) : null}
-        </div>
+        <ReadProgressBadge isRead={isRead} readPct={readPct} />
       </div>
 
       <h3 className="mt-2 font-serif text-lg font-semibold leading-snug text-slate-950 group-hover:text-amber-800 dark:text-slate-50 dark:group-hover:text-amber-300">
@@ -590,6 +614,7 @@ export function ArticleList({
         topic={topic}
         isTopicFiltered={Boolean(topic && filter?.topicIds.has(topic.id))}
         showTopicPill={showTopicPill}
+        showTimeRemaining={view === 'in_progress'}
         onToggleFeedFilter={onToggleFeedFilter}
         onToggleAuthorFilter={onToggleAuthorFilter}
         onToggleTopicFilter={onToggleTopicFilter}
