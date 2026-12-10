@@ -4,6 +4,7 @@ const fsMocks = vi.hoisted(() => ({
   exists: vi.fn(),
   mkdir: vi.fn(),
   readDir: vi.fn(),
+  readFile: vi.fn(),
   readTextFile: vi.fn(),
   remove: vi.fn(),
   rename: vi.fn(),
@@ -240,5 +241,30 @@ describe('TauriPlatformAdapter', () => {
       name: 'feedly.opml',
       content: '<opml version="2.0"><body /></opml>',
     });
+  });
+
+  it('picks PDF bytes via dialog + readFile and enforces 50 MiB limit', async () => {
+    const adapter = new TauriPlatformAdapter('/Users/tester/Sync/rss-sync');
+
+    dialogMocks.open.mockResolvedValueOnce(null);
+    expect(await adapter.pickPdfBytes()).toEqual({ cancelled: true });
+
+    dialogMocks.open.mockResolvedValueOnce('/Users/tester/Downloads/huge.pdf');
+    fsMocks.stat.mockResolvedValueOnce({ size: 51 * 1024 * 1024 });
+    await expect(adapter.pickPdfBytes()).rejects.toThrow(/50 MiB/);
+    expect(fsMocks.readFile).not.toHaveBeenCalled();
+
+    const bytes = new Uint8Array([37, 80, 68, 70]);
+    dialogMocks.open.mockResolvedValueOnce('/Users/tester/Downloads/paper.pdf');
+    fsMocks.stat.mockResolvedValueOnce({ size: bytes.byteLength });
+    fsMocks.readFile.mockResolvedValueOnce(bytes);
+    const picked = await adapter.pickPdfBytes();
+    expect(picked).toEqual({
+      cancelled: false,
+      name: 'paper.pdf',
+      bytes,
+      fileSize: 4,
+    });
+    expect(fsMocks.readFile).toHaveBeenCalledWith('/Users/tester/Downloads/paper.pdf');
   });
 });

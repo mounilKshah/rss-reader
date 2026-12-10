@@ -180,7 +180,7 @@ export function ReaderView({
 
           <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="truncate font-medium text-slate-700 dark:text-slate-300">
-              {feedTitle || getDomain(article.url)}
+              {resolvedSourceName}
             </span>
             <span aria-hidden="true">·</span>
             {isRead ? (
@@ -220,7 +220,7 @@ export function ReaderView({
           <div className="mb-6 border-b border-slate-200 pb-6 dark:border-slate-800">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
               <span className="text-amber-700 dark:text-amber-400">
-                {feedTitle || getDomain(article.url)}
+                {resolvedSourceName}
               </span>
               <span aria-hidden="true">·</span>
               <span>{formatDateTime(article.publishedAt)}</span>

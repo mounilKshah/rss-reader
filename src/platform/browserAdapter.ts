@@ -4,11 +4,13 @@ import {
   ExportTextFileResult,
   HttpResponse,
   PdfFileEntry,
+  PickedPdfBytes,
   PickedTextFile,
   PlatformAdapter,
   isIgnoredPdfEntry,
   isValidPdfFile,
   normalizeRelativePath,
+  pickPdfBytesViaDom,
   pickPdfFileViaDom,
   pickTextFileViaDom,
   sanitizeExportFileName,
@@ -300,6 +302,10 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
       fileSize: bytes.byteLength,
       mtimeMs,
     };
+  }
+
+  async pickPdfBytes(): Promise<PickedPdfBytes> {
+    return pickPdfBytesViaDom();
   }
 
   async exportTextFile(

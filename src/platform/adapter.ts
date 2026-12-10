@@ -24,6 +24,15 @@ export interface PickedTextFile {
   content: string;
 }
 
+export interface PickedPdfBytes {
+  cancelled: boolean;
+  name?: string;
+  bytes?: Uint8Array;
+  fileSize?: number;
+}
+
+export const MAX_PAPER_PDF_BYTES = 50 * 1024 * 1024; // 50 MiB
+
 export interface PlatformAdapter {
   deviceId: DeviceId;
   isDesktop: boolean;
@@ -40,6 +49,7 @@ export interface PlatformAdapter {
   getPdfStreamUrl(absoluteUri: string): string;
   readPdfRange?(absoluteUri: string, offset: number, length: number): Promise<Uint8Array>;
   importPdfToSyncFolder(): Promise<PdfFileEntry | null>;
+  pickPdfBytes(): Promise<PickedPdfBytes>;
   exportTextFile(
     filename: string,
     content: string,
@@ -145,6 +155,27 @@ export function pickFileViaDom(accept: string): Promise<File | null> {
 
 export function pickPdfFileViaDom(): Promise<File | null> {
   return pickFileViaDom('.pdf,application/pdf');
+}
+
+export async function pickPdfBytesViaDom(
+  maxBytes = MAX_PAPER_PDF_BYTES
+): Promise<PickedPdfBytes> {
+  const file = await pickPdfFileViaDom();
+  if (!file) {
+    return { cancelled: true };
+  }
+  if (file.size > maxBytes) {
+    throw new Error(
+      `PDF exceeds the ${Math.round(maxBytes / (1024 * 1024))} MiB limit for text extraction.`
+    );
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return {
+    cancelled: false,
+    name: file.name,
+    bytes,
+    fileSize: bytes.byteLength,
+  };
 }
 
 export async function pickTextFileViaDom(

@@ -38,6 +38,7 @@ Runtime detection (`detectRuntimeEnvironment()` in `src/platform/index.ts`) sele
      - `allow_pdf_directory(dir)`: Creates `<syncRoot>/pdfs` if absent and registers it with Tauri's `assetProtocol` scope.
      - `import_pdf_file(src_path, dest_dir)`: Sanitizes filenames, resolves collisions (`stem-1.pdf`, etc.), copies via `.import-<ms>.tmp`, and atomically renames into `pdfs/`.
      - `getPdfStreamUrl()` converts local file paths using Tauri's `convertFileSrc()`.
+   - **Native Dialogs (`@tauri-apps/plugin-dialog`):** Used for PDF selection (`importPdfToSyncFolder`) and OPML export/import (`exportTextFile` via `save()`, `pickTextFile` via `open()`).
 
 2. **`CapacitorPlatformAdapter` (`src/platform/capacitorAdapter.ts`, `deviceId = 'android'`, `isDesktop = false`):**
    - **Default Sync Folder:** `Documents/rss-sync` via `@capacitor/filesystem` (`Directory.Documents`), overridable via `localStorage` (`rss_android_sync_folder`) or `setSyncFolder()`.
@@ -46,13 +47,16 @@ Runtime detection (`detectRuntimeEnvironment()` in `src/platform/index.ts`) sele
      - `StoragePermissionPlugin`: `checkAllFilesAccess()` and `requestAllFilesAccess()` manage Android 11+ (`API >= 30`) `MANAGE_EXTERNAL_STORAGE` (`Environment.isExternalStorageManager()`) with `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` (and fallback to `ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION`).
      - `PdfBridgePlugin`:
        - `computePartialSha256`: Native `RandomAccessFile` partial SHA-256 matching Rust/JS.
-       - `readPdfRange`: Reads arbitrary byte ranges (capped at `1 MiB` per call) and returns base64 data.
+       - `readPdfRange`: Reads arbitrary byte ranges (`MAX_RANGE_BYTES = 1 MiB` per native call, parsed safely from `Number` in `call.getData()`, with JS-side chunking in `1 MiB` slices for larger requests) and returns base64 data.
        - `importPdfToFolder`: Launches `ACTION_OPEN_DOCUMENT` (fallback `ACTION_GET_CONTENT`) filtered to PDFs, streams into `.import-<ms>.tmp`, and atomically renames (with stream-copy fallback across mounts) into `pdfs/`.
-     - Includes JS/HTTP `Range` fallbacks (`fetch` against `Capacitor.convertFileSrc()`) and DOM `<input type="file">` fallback if native bridge methods are unavailable.
+       - `shareFile`: Resolves a `FileProvider` `content://` URI (`<package>.fileprovider`) and launches Android's `ACTION_SEND` chooser with `FLAG_GRANT_READ_URI_PERMISSION`.
+       - `pickTextFile`: Launches `ACTION_OPEN_DOCUMENT` (fallback `ACTION_GET_CONTENT`) filtered to OPML/XML/plain-text MIME types and returns `{ cancelled, name, content }` as UTF-8.
+     - **Export & Share (`exportTextFile`):** When `options.share` is true, writes to `Directory.Cache` and invokes `PdfBridgePlugin.shareFile` (with Web Share `navigator.share` fallback); otherwise writes to `Directory.Documents`.
+     - Includes JS/HTTP `Range` fallbacks (`fetch` against `Capacitor.convertFileSrc()`) and DOM `<input type="file">` fallbacks (`pickPdfFileViaDom` / `pickTextFileViaDom`) if native bridge methods are unavailable.
 
 3. **`BrowserFallbackAdapter` (`src/platform/browserAdapter.ts`, default `deviceId = 'mac'`, `isDesktop = false`):**
    - Persists text files in `localStorage` (`rss_sync_vfs:` prefix) with an in-memory `Map` fallback, local app data in `rss_local_appdata:`, and imported binary PDFs in an in-memory `Map` served via `URL.createObjectURL` Blob URLs.
-   - Imports PDFs via hidden DOM `<input type="file" accept=".pdf,application/pdf">`.
+   - Imports PDFs and OPML/XML files via hidden DOM `<input type="file">`, and exports OPML via Web Share API (`navigator.share` when `options.share` is true and `navigator.canShare` supports files) or `<a download>` Blob download.
 
 4. **Path Safety & Ignored File Filtering (`src/platform/adapter.ts`):**
    - `normalizeRelativePath()` rejects `.` and `..` traversal segments.
@@ -65,12 +69,13 @@ Runtime detection (`detectRuntimeEnvironment()` in `src/platform/index.ts`) sele
 #### Synced Folder Structure (`<syncRoot>/`)
 | Path | Format | Purpose |
 | --- | --- | --- |
-| `feeds.json` | JSON array of `Feed` | Subscribed feed metadata (`id`, `url`, `title`, `siteUrl`, `etag`, `lastModified`, `lastPolledAt`) |
-| `articles/<id>.json` | Immutable JSON (`Article`) | Full article record (`id`, `feedId`, `sourceName`, `guid`, `url`, `title`, `author`, `summary`, `contentHtml`, `publishedAt`, `fetchedAt`) |
+| `feeds.json` | JSON array of `Feed` | Subscribed feed metadata (`id`, `url`, `title`, `siteUrl`, `etag`, `lastModified`, `lastPolledAt`), saved atomically via `feeds.json.tmp` |
+| `articles/<id>.json` | Immutable JSON (`Article`) | Full article record (`id`, `feedId`, `sourceName`, `guid`, `url`, `title`, `author`, `summary`, `contentHtml`, `wordCount`, `publishedAt`, `fetchedAt`) |
 | `pdfs/**/*.pdf` | Binary PDF files | Synced PDF library scanned recursively |
 | `state/<deviceId>.ndjson` | Append-only NDJSON (`StateEvent`) | Per-device state event log (`mac.ndjson`, `android.ndjson`) |
+| `sessions/<deviceId>.ndjson` | Append-only NDJSON (`ReadingSessionEvent`) | Per-device active reading session log (`mac.ndjson`, `android.ndjson`) |
 | `clusters.json` | JSON (`ClusterFile`) | Synced topic clusters generated by macOS desktop |
-| `.stignore` | Syncthing ignore rules | Auto-created on startup (`*.tmp`, `state/*.tmp`, `embeddings.json`, `embeddings.*`, `.DS_Store`, `Thumbs.db`) |
+| `.stignore` | Syncthing ignore rules | Auto-created on startup (`*.tmp`, `state/*.tmp`, `sessions/*.tmp`, `embeddings.json`, `embeddings.*`, `.DS_Store`, `Thumbs.db`) |
 
 #### Device-Local Storage (Not Synced)
 - **Tauri `appDataDir/embeddings.json`** (or `localStorage` in browser fallback): Cached `Xenova/bge-base-en-v1.5` embedding vectors (`EmbeddingsCacheFile`).
@@ -94,14 +99,19 @@ Runtime detection (`detectRuntimeEnvironment()` in `src/platform/index.ts`) sele
 - **Retention Pruning (`pruneExpiredArticles`):**
   - **macOS-only** (`deviceId === 'mac'`), throttled to at most once per `PRUNE_INTERVAL_MS` (`24 hours`) on startup or triggered manually.
   - Deletes `articles/<id>.json` files older than `ARTICLE_RETENTION_MS` (`90 days`) or marked `isDeleted: true`, **always preserving** items with `isSaved === true`.
-- **Conflict Detection (`detectSyncConflicts`):** Scans root, `state/`, `articles/`, and `pdfs/` for `*.sync-conflict-*` files.
-- **Lifecycle Reload (`src/hooks/useAppLifecycle.ts`):** Reloads feeds, articles, PDFs, state logs, and clusters from disk on window `focus`, `visibilitychange` (`visible`), and Capacitor `appStateChange` (`isActive`). Also binds the Android hardware back button (`backButton`) to navigate out of readers/tabs before exiting.
+- **Active Reading Sessions Log (`src/services/sessionManager.ts`):**
+  - `loadSessionsFromDisk()` awaits pending local session writes, reads all `sessions/*.ndjson` files sorted alphabetically, safely skips malformed/partial trailing lines (`parseSessionNdjsonLines`), deduplicates by `ReadingSessionEvent.id`, and sorts by `ts` ascending.
+  - `appendSessionEvent()` requires `durationSec >= MIN_SESSION_SEC` (`5s`), updates Zustand `sessions` optimistically, serializes writes per `deviceId` to `sessions/<deviceId>.ndjson`, and auto-compacts when lines exceed `SESSION_COMPACT_MAX_LINES` (`1000`).
+  - `compactDeviceSessionLog()` / `compactSessionEvents()` rolls up local device entries per `(date, itemId)` pair (summing `durationSec`, taking `min(startPct)`, `max(endPct)`, and latest title/source/ts/id) via `.tmp` + atomic rename.
+  - `deleteAllSessionLogs()` deletes all `sessions/*.ndjson` and `sessions/*.ndjson.tmp` files and clears store `sessions`.
+- **Conflict Detection (`detectSyncConflicts`):** Scans root, `state/`, `sessions/`, `articles/`, and `pdfs/` for `*.sync-conflict-*` files.
+- **Lifecycle Reload (`src/hooks/useAppLifecycle.ts`):** Reloads feeds, articles, PDFs, state logs, reading sessions, and clusters from disk on window `focus`, `visibilitychange` (`visible`), and Capacitor `appStateChange` (`isActive`). Also binds the Android hardware back button (`backButton`) to navigate out of readers/tabs before exiting. `syncRemoteStateFromDisk()` also merges newer remote state from disk into the store via `mergeArticleStates()`.
 
 ---
 
-### 1.4 Feed Polling, Full-Text Extraction & Standalone URL Saving
+### 1.4 Feed Polling, Full-Text Extraction, Standalone URL Saving & OPML
 
-Implemented in `src/services/fetcher.ts`, `src/services/articleSaver.ts`, and `src/utils/hash.ts`:
+Implemented in `src/services/fetcher.ts`, `src/services/articleSaver.ts`, `src/services/opml.ts`, and `src/utils/hash.ts`:
 
 - **Supported Feed Formats (`parseFeedXml`):**
   - **RSS 2.0** (`<rss><channel><item>...`, including `content:encoded`, `dc:creator`, `dc:date`, `pubDate`).
@@ -119,14 +129,19 @@ Implemented in `src/services/fetcher.ts`, `src/services/articleSaver.ts`, and `s
   - Skips articles already present on disk or tombstoned (`isDeleted: true`), while re-subscribing to a previously removed feed ignores prior `isDeleted` tombstones for that `feedId` and emits `isDeleted: false` restore events.
 - **Full-Text Readability Extraction (`extractFullTextWithReadability`):**
   - When feed content plaintext is shorter than `FULL_TEXT_MIN_CHARS` (`400` chars) and the article URL is HTTP/HTTPS, fetches the page (12s timeout) and extracts full article HTML, excerpt, and byline via `@mozilla/readability` (with `<base href>` injection for relative links/images).
-  - Summarizes plaintext to `500` characters (`truncateSummary`) and normalizes authors (`normalizeAuthor` strips email wrappers like `Jane Doe <jane@example.com>` or `noreply@... (Jane Doe)` and drops email-only strings).
+  - Summarizes plaintext to `500` characters (`truncateSummary`), computes and stores `wordCount` (`countWords(contentHtml || summary)`), and normalizes authors (`normalizeAuthor` strips email wrappers like `Jane Doe <jane@example.com>` or `noreply@... (Jane Doe)` and drops email-only strings).
 - **Save Standalone Web Article URL (`saveArticleUrl` in `src/services/articleSaver.ts`):**
-  - Normalizes URL, assigns `feedId: "manual"` and `sourceName` (`Readability.siteName` or hostname), fetches HTML, extracts readable content (falling back to `<title>`/`<h1>` + stripped text), sets `publishedAt = fetchedAt` so manual links sort to the top, writes `articles/<id>.json`, and appends `isSaved: true, isDeleted: false`.
+  - Normalizes URL, assigns `feedId: "manual"` and `sourceName` (`Readability.siteName` or hostname), fetches HTML, extracts readable content (falling back to `<title>`/`<h1>` + stripped text), computes `wordCount`, sets `publishedAt = fetchedAt` so manual links sort to the top, writes `articles/<id>.json`, and appends `isSaved: true, isDeleted: false`.
   - Re-saving an already-stored URL marks it `isSaved: true, isDeleted: false` without re-fetching.
+- **OPML Import, Export & Share (`src/services/opml.ts`, `src/services/fetcher.ts`, `src/components/OpmlImportModal.tsx`):**
+  - `serializeFeedsToOpml(feeds)`: Generates sorted OPML 2.0 XML with strict XML escaping (`escapeXml`) and safe HTTP/HTTPS `htmlUrl` attributes; exported via `adapter.exportTextFile()` (save dialog on Tauri, `Documents` or Android share sheet on Capacitor, Blob download or Web Share on browser).
+  - `parseOpml(xmlContent, existingFeedIds)`: Validates XML via `XMLValidator.validate`, traverses nested `<outline>` folder trees (`folder` joined with `' / '`), filters to explicit `http:`/`https:` `xmlUrl`s, normalizes URLs, computes deterministic `Feed.id`, deduplicates, marks `alreadySubscribed`, counts `skippedCount`, and throws `OpmlParseError` on empty/malformed/missing `<opml><body>`.
+  - `importSelectedFeeds(adapter, selected)` (exposed on `useRssStore` as well): Atomically appends selected new feeds to `feeds.json` (`saveFeedsToDisk` via `feeds.json.tmp`), polls them concurrently (`FEED_CONCURRENCY = 3`), updates feed metadata (`title`, `siteUrl`, `etag`, `lastModified`, `lastPolledAt`), restores prior `isDeleted` tombstones for re-subscribed feeds, upserts existing on-disk and new articles, and triggers macOS clustering.
+  - `OpmlImportModal`: Interactive checklist grouped by OPML folder (`Uncategorized` last), searchable by title/URL/folder, with `Select All New` / `Deselect All`, `Subscribed` badges, inline error banners, and `Escape` to close.
 - **Clearing & Unsubscribing (`deleteFeedInboxArticles`, `unsubscribeFeed`, `deleteAllArticlesAndFiles`):**
   - `deleteFeedInboxArticles(feedId)`: Tombstones (`isDeleted: true`) inbox articles for a feed, deletes unsaved `articles/<id>.json` files, removes cleared IDs from `clusters.json` and `embeddings.json`, and **preserves `isSaved: true` items in Saved only**.
   - `unsubscribeFeed(feedId)`: Removes feed from `feeds.json` and clears all feed articles (including archived), preserving Saved items.
-  - `deleteAllArticlesAndFiles()`: Deletes all unsaved `articles/*.json` and `pdfs/*`, resets `clusters.json` and `embeddings.json`, and tombstones items while preserving Saved articles and Saved PDFs (`isSaved: true`).
+  - `deleteAllArticlesAndFiles(adapter, { includeSessions })`: Deletes all unsaved `articles/*.json` and `pdfs/*`, resets `clusters.json` and `embeddings.json`, and tombstones items while preserving Saved articles and Saved PDFs (`isSaved: true`). Reading history (`sessions/*.ndjson`) is preserved by default and only deleted when `includeSessions: true` is opted into.
 
 ---
 
@@ -142,11 +157,12 @@ Implemented in `src/services/fetcher.ts`, `src/services/articleSaver.ts`, and `s
 - **Virtualized PDF Reader (`PdfReaderView.tsx`, lazy-loaded via `React.lazy`):**
   - **Streaming & Range Transport:** Uses `PDFDataRangeTransport` (`64 KB` chunks, `disableAutoFetch: true`, `disableStream: true`) backed by `adapter.readPdfRange` on Android, or `getPdfStreamUrl` streaming on Tauri/Browser.
   - **DOM & Canvas Virtualization:** Uses a single `IntersectionObserver` (`rootMargin: '120% 0px'`) to render only visible pages plus ±1 neighbor. On page unmount/scroll-away, cancels active `RenderTask`, calls `page.cleanup()`, and sets `canvas.width = 0; canvas.height = 0` to release GPU memory.
-  - **Zoom & Navigation:** Supports `Fit Width` (tracked via `ResizeObserver`) and zoom presets (`50%`, `75%`, `100%`, `125%`, `150%`, `175%`, `200%`, `250%`), Zoom In/Out buttons, Previous/Next page buttons, direct numeric page jump form, and keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Escape`).
-  - **Progress Tracking & Checkpoint Restoration (`usePdfReadTracker`):**
+  - **Zoom, Layout Anchoring & Navigation:** Supports `Fit Width` (tracked via `ResizeObserver` and resize/orientation listeners) and zoom presets (`50%`, `75%`, `100%`, `125%`, `150%`, `175%`, `200%`, `250%`), Zoom In/Out buttons, Previous/Next page buttons, direct numeric page jump form, and keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Escape`). Synchronously preserves `(page, yRatio)` across width/orientation/zoom changes and async page dimension updates (`useLayoutEffect`), cancelling re-anchoring on manual wheel/pointer/touch input.
+  - **Progress Tracking, Remote Sync & Checkpoint Restoration (`usePdfReadTracker`):**
     - 1000ms throttled scroll listener measures the topmost page in the top 20% viewport band (`measurePdfViewportPosition`), recording `PdfPosition { page, yRatio, totalPages }` and `readPercentage` (`round(((page - 1 + yRatio) / totalPages) * 100)`), reaching `100%` at the bottom of the final page.
-    - Flushes on `visibilitychange` (`hidden`), Capacitor `appStateChange` (`!isActive`), explicit page jumps, Back button, and unmount.
-    - Opens at page 1 and displays a dismissible floating `"Previous checkpoint (p. X · Y%)"` button and `"Back to top"` control via `ReaderScrollControls`.
+    - Flushes on `visibilitychange` (`hidden`), Capacitor `appStateChange` (`!isActive`), explicit page jumps, Back button, and unmount (only when the user scrolled or jumped locally so saved remote checkpoints are not overwritten).
+    - Syncs remote state on open (`syncRemoteStateFromDisk`), updates the checkpoint prompt if a newer remote `pdfPositionTs` arrives while open (`syncExternalPosition`), opens at page 1, and displays a dismissible floating `"Previous checkpoint (p. X · Y%)"` button and `"Back to top"` control via `ReaderScrollControls`.
+    - Tracks active reading time via `useActiveReadingTimer` (`60s` idle timeout, also triggered on page/zoom transitions).
     - Considered "Read" at `readPercentage >= 95%`.
 
 ---
@@ -178,14 +194,16 @@ Implemented in `src/services/clusteringAlgorithm.ts`, `src/services/clusterManag
 
 ---
 
-### 1.7 User Interface, Navigation, Filtering & Reader View
+### 1.7 User Interface, Navigation, Filtering, Reader View & Reading Dashboard
 
 - **Navigation Tabs (`src/App.tsx`):**
   - **Inbox:** All items where `!isArchived && !isNotInterested && !isDeleted`, switchable between **Chronological** and **Clustered** modes.
-  - **In Progress:** Unarchived/non-dismissed/non-deleted items with `0 < readPercentage < 90` (articles) or `0 < readPercentage < 95` (PDFs), sorted by `updatedAt` descending.
+  - **In Progress:** Unarchived/non-dismissed/non-deleted items with `0 < readPercentage < 90` (articles) or `0 < readPercentage < 95` (PDFs), sorted by `updatedAt` descending. Article cards display an estimated `<M> min left` badge alongside progress percentage.
   - **Saved:** All items with `isSaved === true` (regardless of archive/read/inbox-deletion status), sorted by `max(sortTs, isSavedTs)` descending.
   - **Archived:** Items with `isArchived && !isDeleted`.
-  - **Feeds:** Feed subscription form (+ quick-add sample feeds `arpitbhayani.me/rss.xml` and `tdd.cat/rss.xml`), Save Article URL form, Import PDF button, Subscribed Feeds list (article count, inbox count, last polled, `Clear Inbox` with confirmation, Unsubscribe), macOS Topic Clustering controls, `Delete All Articles & Files` (keeping Saved), Syncthing folder path configuration, Android `Grant Storage Access` banner, and collapsible **Folder Roundtrip Diagnostics** (roundtrip FS test, device log line count, sync conflict count, `Compact State Log`, macOS `Prune Expired (>90d)`).
+  - **Dashboard:** Reading analytics and history view (`DashboardView`).
+  - **Feeds:** Feed subscription form (+ quick-add sample feeds `arpitbhayani.me/rss.xml` and `tdd.cat/rss.xml`), Save Article URL form, Import PDF button, Subscribed Feeds list (article count, inbox count, last polled, `Clear Inbox` with confirmation, Unsubscribe) with **OPML Export / Share / Import** actions (`Export OPML`, `Share OPML` on Capacitor or Web Share-capable browsers, `Import OPML`), macOS Topic Clustering controls, `Delete All Articles & Files` (keeping Saved, with opt-in `"Also reset reading history (sessions/*.ndjson)"` checkbox), Syncthing folder path configuration, Android `Grant Storage Access` banner, and collapsible **Folder Roundtrip Diagnostics** (roundtrip FS test, state & session log line counts, sync conflict count, `Compact State Log`, `Compact Session Log`, macOS `Prune Expired (>90d)`).
+  - Exiting `ReaderView` or `PdfReaderView` resets document scroll to the top (`scrollWindowToTop()`).
 - **Multi-Dimensional Filtering (`src/components/FilterBar.tsx`):**
   - Content type toggle: `All` | `Articles` | `PDFs`.
   - Multi-select **Source** dropdown (feeds, `Saved Links`, `PDFs`) with per-view counts.
@@ -195,9 +213,18 @@ Implemented in `src/services/clusteringAlgorithm.ts`, `src/services/clusterManag
   - Selecting a single subscribed feed in Inbox reveals a two-step `Delete <Feed> Inbox (N)` button.
 - **Article Reader (`src/components/ReaderView.tsx`):**
   - Sanitizes HTML via `DOMPurify` (`sanitizeArticleHtml` in `src/utils/sanitize.ts`): strips `script`, `style`, `iframe`, `object`, `embed`, `form`, `input` and inline event/style attributes; enforces `target="_blank" rel="noopener noreferrer"` on external links and `loading="lazy" referrerpolicy="no-referrer"` on images.
-  - `65ch` prose column (`reader-prose`), estimated reading time (`220 wpm`), clickable topic pill, sticky header with 60fps DOM-updated progress bar, `1000ms` throttled `useReadTracker`, and `Escape` key to close.
+  - `65ch` prose column (`reader-prose`), estimated reading time (`WORDS_PER_MINUTE = 220` via `countWords` / cached `Article.wordCount`) plus `<M> min left` when partially read, clickable topic pill, sticky header with 60fps DOM-updated progress bar, `1000ms` throttled `useReadTracker`, active reading timer (`useActiveReadingTimer`), and `Escape` key to close.
   - Non-intrusive scroll restoration (`useRestoreScroll` + `ReaderScrollControls`): opens at top and offers a dismissible `"Previous checkpoint (X%)"` button (handling async image reflow for `1.5s` via `ResizeObserver` and aborting on user wheel/pointer/key input) plus `"Back to top"` once scrolled past `200px`.
   - Fixed bottom triage bar (`Save`, `Archive`, `Not Interested` / `Hide`, and `Open Original` link).
+- **Active Reading Time Tracking (`src/hooks/useActiveReadingTimer.ts`):**
+  - Used in both `ReaderView` and `PdfReaderView` to record `ReadingSessionEvent` slices into `sessions/<deviceId>.ndjson`.
+  - Ticks once per second only when `document.visibilityState === 'visible'`, the window has focus on desktop (`isDesktop`), Capacitor `appStateChange` is active, and recent user engagement occurred within `idleTimeoutMs` (`ARTICLE_IDLE_TIMEOUT_MS = 45_000`, `PDF_IDLE_TIMEOUT_MS = 60_000`).
+  - Engagement signals (`1000ms` throttled `markActivity`): scroll > `10px`, pointer/touch/wheel events, reading keys (`Space`, `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`, `PageUp`/`PageDown`), and external `activitySignal` (PDF page/zoom changes).
+  - Flushes checkpoints every `60s` (`CHECKPOINT_INTERVAL_SEC`) and on desktop blur, `visibilitychange` (`hidden`), Capacitor backgrounding, Back navigation, or unmount, discarding slices shorter than `MIN_SESSION_SEC` (`5s`).
+- **Reading Dashboard (`src/components/DashboardView.tsx`, `src/services/dashboardMetrics.ts`):**
+  - **KPI Strip:** Displays `Time Read (Month)`, `Completed` (`Articles` / `PDFs`, `>= 90%` for articles, `>= 95%` for PDFs), `Active Days` (`/ daysInMonth`), and `Current Streak` (consecutive reading days ending today or yesterday).
+  - **Monthly Calendar Heatmap & Day Detail Split Panel:** Mon–Sun calendar grid with month navigation (`Previous month`, `Today`, `Next month` capped at current month), 5-level amber intensity buckets (`0`, `<15m`, `15–44m`, `45–89m`, `90m+`), emerald completion dots, and a bounded scrollable Day Detail list showing per-item duration, session progress range (`startPct% -> endPct%`), current progress bar, `Pruned` badge for items removed from disk, and click-to-open for locally available items.
+  - **Reading Progress List:** Bounded scrollable list of all tracked articles and PDFs (including pruned items retained in session history) with status filter (`All` | `In Progress` | `Completed`), type filter (`All` | `Articles` | `PDFs`), search by title/source, cumulative time read, relative last-read time, progress bar, and click-to-open.
 - **Theming:** Light/Dark mode persisted in `localStorage` (`rss_theme`) with `prefers-color-scheme: dark` default.
 
 ---

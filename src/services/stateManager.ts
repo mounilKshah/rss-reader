@@ -12,10 +12,12 @@ import {
   resetSessionManagerStateForTests,
   SESSIONS_DIR,
 } from './sessionManager';
+import type { PurgeTrashResult } from './trashManager';
 
 const FEEDS_FILE = 'feeds.json';
 const CLUSTERS_FILE = 'clusters.json';
 const ARTICLES_DIR = 'articles';
+const TRASH_DIR = 'trash';
 const STATE_DIR = 'state';
 const STIGNORE_FILE = '.stignore';
 
@@ -29,6 +31,7 @@ export const DEFAULT_STIGNORE_CONTENT = [
   '*.tmp',
   'state/*.tmp',
   'sessions/*.tmp',
+  'trash/*.tmp',
   'embeddings.json',
   'embeddings.*',
   '.DS_Store',
@@ -61,6 +64,7 @@ export interface SyncMaintenanceResult {
   stignoreCreated: boolean;
   compaction: CompactionResult;
   pruning: PruneResult;
+  trashPurge: PurgeTrashResult;
   conflicts: string[];
 }
 
@@ -578,7 +582,7 @@ export async function ensureStignore(adapter: PlatformAdapter): Promise<boolean>
 }
 
 export async function detectSyncConflicts(adapter: PlatformAdapter): Promise<string[]> {
-  const dirs = ['', STATE_DIR, SESSIONS_DIR, ARTICLES_DIR, 'pdfs'];
+  const dirs = ['', STATE_DIR, SESSIONS_DIR, ARTICLES_DIR, TRASH_DIR, 'pdfs'];
   const conflicts: string[] = [];
 
   await Promise.all(
@@ -616,15 +620,18 @@ export async function runSyncMaintenance(
   options: { now?: number } = {}
 ): Promise<SyncMaintenanceResult> {
   const now = options.now ?? Date.now();
+  const { purgeExpiredTrash } = await import('./trashManager');
   const stignoreCreated = await ensureStignore(adapter);
   const compaction = await compactDeviceStateLog(adapter, { now });
   const pruning = await pruneExpiredArticles(adapter, { now });
+  const trashPurge = await purgeExpiredTrash(adapter, { now });
   const conflicts = await detectSyncConflicts(adapter);
 
   return {
     stignoreCreated,
     compaction,
     pruning,
+    trashPurge,
     conflicts,
   };
 }
@@ -730,20 +737,24 @@ export async function loadClustersFromDisk(
 }
 
 export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<void> {
-  const [syncRoot, feeds, articles, articleStates, sessions, clusters, pdfs] = await Promise.all([
-    adapter.getSyncRoot(),
-    loadFeedsFromDisk(adapter),
-    loadArticlesFromDisk(adapter),
-    loadStateFromDisk(adapter),
-    loadSessionsFromDisk(adapter).catch(() => []),
-    loadClustersFromDisk(adapter),
-    indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
-  ]);
+  const { loadTrashFromDisk } = await import('./trashManager');
+  const [syncRoot, feeds, articles, trashedArticles, articleStates, sessions, clusters, pdfs] =
+    await Promise.all([
+      adapter.getSyncRoot(),
+      loadFeedsFromDisk(adapter),
+      loadArticlesFromDisk(adapter),
+      loadTrashFromDisk(adapter).catch(() => []),
+      loadStateFromDisk(adapter),
+      loadSessionsFromDisk(adapter).catch(() => []),
+      loadClustersFromDisk(adapter),
+      indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
+    ]);
 
   const store = useRssStore.getState();
   store.setPlatformInfo(adapter.deviceId, syncRoot);
   store.setFeeds(feeds);
   store.setArticles(articles);
+  store.setTrashedArticles(trashedArticles);
   store.setPdfs(pdfs);
   store.setArticleStates(articleStates);
   store.setSessions(sessions);
@@ -759,14 +770,16 @@ export async function syncRemoteStateFromDisk(adapter: PlatformAdapter): Promise
 }
 
 export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): Promise<void> {
+  const { loadTrashFromDisk } = await import('./trashManager');
   const statePromise = loadStateFromDisk(adapter).then((articleStates) => {
     useRssStore.getState().setArticleStates(articleStates);
     return articleStates;
   });
 
-  const [feeds, articles, , sessions, clusters, pdfs] = await Promise.all([
+  const [feeds, articles, trashedArticles, , sessions, clusters, pdfs] = await Promise.all([
     loadFeedsFromDisk(adapter),
     loadArticlesFromDisk(adapter),
+    loadTrashFromDisk(adapter).catch(() => []),
     statePromise,
     loadSessionsFromDisk(adapter).catch(() => []),
     loadClustersFromDisk(adapter),
@@ -776,6 +789,7 @@ export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): 
   const store = useRssStore.getState();
   store.setFeeds(feeds);
   store.setArticles(articles);
+  store.setTrashedArticles(trashedArticles);
   store.setPdfs(pdfs);
   store.setSessions(sessions);
   store.setClusters(clusters);

@@ -1,18 +1,25 @@
 import { create } from 'zustand';
-import type {
-  Article,
-  ArticleState,
-  ClusterFile,
-  Feed,
-  ItemType,
-  PdfDocument,
-  PdfPosition,
-  ReadingSessionEvent,
-  StateEvent,
+import {
+  PAPER_FEED_ID,
+  type Article,
+  type ArticleState,
+  type ClusterFile,
+  type Feed,
+  type ItemType,
+  type PdfDocument,
+  type PdfPosition,
+  type ReadingSessionEvent,
+  type StateEvent,
+  type TrashedArticle,
 } from '../types/rss';
 import type { DeviceId, PlatformAdapter } from '../platform/adapter';
 import type { ImportSummary } from '../services/fetcher';
 import type { ParsedOpmlFeed } from '../services/opml';
+import type { PaperExtractResult } from '../services/paperExtractor';
+
+export type ImportResearchPaperResult =
+  | { cancelled: true }
+  | ({ cancelled: false } & PaperExtractResult);
 
 export const AUTO_CLUSTERING_STORAGE_KEY = 'rss_mac_auto_clustering_enabled';
 
@@ -28,6 +35,7 @@ export interface RssStoreState {
   syncRoot: string;
   feeds: Feed[];
   articles: Article[];
+  trashedArticles: TrashedArticle[];
   pdfs: PdfDocument[];
   articleStates: Record<string, ArticleState>;
   sessions: ReadingSessionEvent[];
@@ -42,6 +50,9 @@ export interface RssStoreState {
   setFeeds: (feeds: Feed[]) => void;
   setArticles: (articles: Article[]) => void;
   upsertArticles: (incoming: Article[]) => void;
+  setTrashedArticles: (items: TrashedArticle[]) => void;
+  upsertTrashedArticle: (item: TrashedArticle) => void;
+  removeTrashedArticle: (articleId: string) => void;
   setPdfs: (pdfs: PdfDocument[]) => void;
   upsertPdf: (pdf: PdfDocument) => void;
   setArticleStates: (states: Record<string, ArticleState>) => void;
@@ -58,6 +69,10 @@ export interface RssStoreState {
     selected: ParsedOpmlFeed[],
     adapter?: PlatformAdapter
   ) => Promise<ImportSummary>;
+  importResearchPaper: (
+    adapter?: PlatformAdapter,
+    onProgress?: (page: number, total: number) => void
+  ) => Promise<ImportResearchPaperResult>;
   reset: () => void;
 }
 
@@ -216,11 +231,12 @@ export function foldStateEvent(
   return next;
 }
 
-export const useRssStore = create<RssStoreState>((set) => ({
+export const useRssStore = create<RssStoreState>((set, get) => ({
   deviceId: null,
   syncRoot: '',
   feeds: [],
   articles: [],
+  trashedArticles: [],
   pdfs: [],
   articleStates: {},
   sessions: [],
@@ -252,6 +268,21 @@ export const useRssStore = create<RssStoreState>((set) => ({
         articles: Array.from(byId.values()).sort((a, b) => b.publishedAt - a.publishedAt),
       };
     }),
+  setTrashedArticles: (trashedArticles) =>
+    set({
+      trashedArticles: [...trashedArticles].sort((a, b) => b.trashedAt - a.trashedAt),
+    }),
+  upsertTrashedArticle: (item) =>
+    set((state) => {
+      const next = state.trashedArticles.filter((entry) => entry.id !== item.id);
+      next.push(item);
+      next.sort((a, b) => b.trashedAt - a.trashedAt);
+      return { trashedArticles: next };
+    }),
+  removeTrashedArticle: (articleId) =>
+    set((state) => ({
+      trashedArticles: state.trashedArticles.filter((entry) => entry.id !== articleId),
+    })),
   setPdfs: (pdfs) =>
     set({
       pdfs: [...pdfs].sort((a, b) => {
@@ -389,12 +420,74 @@ export const useRssStore = create<RssStoreState>((set) => ({
     ]);
     return importSelectedFeeds(adapter ?? getPlatformAdapter(), selected);
   },
+  importResearchPaper: async (adapterArg, onProgress) => {
+    const [
+      { getPlatformAdapter },
+      { computePartialSha256FromBytes },
+      { parseResearchPaperPdf },
+      { appendStateEvent },
+      { isMacClusteringSupported, runMacClustering },
+    ] = await Promise.all([
+      import('../platform'),
+      import('../utils/hash'),
+      import('../services/paperExtractor'),
+      import('../services/stateManager'),
+      import('../services/clusterManager'),
+    ]);
+
+    const adapter = adapterArg ?? getPlatformAdapter();
+    const picked = await adapter.pickPdfBytes();
+    if (picked.cancelled || !picked.bytes) {
+      return { cancelled: true };
+    }
+
+    const partialHash = await computePartialSha256FromBytes(picked.bytes);
+    const result = await parseResearchPaperPdf(
+      picked.bytes,
+      picked.name || 'paper.pdf',
+      partialHash,
+      onProgress
+    );
+
+    if (!result.ok) {
+      return { cancelled: false, ...result };
+    }
+
+    const { article } = result;
+    await adapter.writeTextFile(`articles/${article.id}.json`, JSON.stringify(article));
+
+    const current = get();
+    if (current.articles.some((a) => a.id === article.id)) {
+      current.setArticles([
+        ...current.articles.filter((a) => a.id !== article.id),
+        article,
+      ]);
+    } else {
+      current.upsertArticles([article]);
+    }
+
+    await appendStateEvent(adapter, {
+      itemId: article.id,
+      articleId: article.id,
+      itemType: 'article',
+      feedId: PAPER_FEED_ID,
+      isDeleted: false,
+      ts: Date.now(),
+    });
+
+    if (isMacClusteringSupported(adapter) && get().autoClusteringEnabled) {
+      void runMacClustering(adapter).catch(() => {});
+    }
+
+    return { cancelled: false, ...result };
+  },
   reset: () =>
     set({
       deviceId: null,
       syncRoot: '',
       feeds: [],
       articles: [],
+      trashedArticles: [],
       pdfs: [],
       articleStates: {},
       sessions: [],

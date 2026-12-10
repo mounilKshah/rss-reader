@@ -161,6 +161,8 @@ export async function computePartialSha256FromBuffer(bytes: Uint8Array): Promise
   return computePartialSha256FromChunks(head, tail, size);
 }
 
+export const computePartialSha256FromBytes = computePartialSha256FromBuffer;
+
 export function normalizeHttpUrl(rawUrl: string, label = 'URL'): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {

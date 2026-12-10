@@ -8,11 +8,13 @@ import {
   ExportTextFileResult,
   HttpResponse,
   PdfFileEntry,
+  PickedPdfBytes,
   PickedTextFile,
   PlatformAdapter,
   isIgnoredPdfEntry,
   isValidPdfFile,
   normalizeRelativePath,
+  pickPdfBytesViaDom,
   pickPdfFileViaDom,
   pickTextFileViaDom,
   sanitizeExportFileName,
@@ -657,6 +659,10 @@ export class CapacitorPlatformAdapter implements PlatformAdapter {
       fileSize: file.size,
       mtimeMs: file.lastModified || Date.now(),
     };
+  }
+
+  async pickPdfBytes(): Promise<PickedPdfBytes> {
+    return pickPdfBytesViaDom();
   }
 
   async exportTextFile(

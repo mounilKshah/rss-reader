@@ -52,7 +52,7 @@ export function resetPlatformAdapterForTests(): void {
   cachedAdapter = null;
 }
 
-export type { PlatformAdapter, HttpResponse, DeviceId, PdfFileEntry } from './adapter';
+export type { PlatformAdapter, HttpResponse, DeviceId, PdfFileEntry, PickedPdfBytes } from './adapter';
 export { TauriPlatformAdapter } from './tauriAdapter';
 export { CapacitorPlatformAdapter } from './capacitorAdapter';
 export { BrowserFallbackAdapter } from './browserAdapter';

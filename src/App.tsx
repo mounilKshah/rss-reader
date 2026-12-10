@@ -41,8 +41,9 @@ import {
   reloadStateAndMetadataFromDisk,
   runSyncMaintenance,
 } from './services/stateManager';
+import { moveArticleToTrash, restoreArticleFromTrash } from './services/trashManager';
 import { useRssStore } from './store/useRssStore';
-import type { FeedItem } from './types/rss';
+import { PAPER_FEED_ID, PAPER_SOURCE_NAME, type FeedItem } from './types/rss';
 import { normalizeAuthor } from './utils/format';
 
 type AppTab = ArticleViewTab | 'feeds' | 'dashboard';
@@ -90,6 +91,10 @@ export function App() {
   );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshBanner, setRefreshBanner] = useState<string | null>(null);
+  const [lastTrashedArticle, setLastTrashedArticle] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
   const [needsAndroidStorageAccess, setNeedsAndroidStorageAccess] = useState(false);
   const [viewFilter, setViewFilter] = useState<ViewFilter>(() => ({
     itemType: 'all',
@@ -273,6 +278,29 @@ export function App() {
     }
   }, []);
 
+  const handleDeleteArticle = useCallback(
+    async (item: Extract<FeedItem, { type: 'article' }>) => {
+      const adapter = getPlatformAdapter();
+      const trashed = await moveArticleToTrash(adapter, item.article.id);
+      if (trashed) {
+        setLastTrashedArticle({ id: item.article.id, title: item.article.title });
+        setRefreshBanner(`Moved "${item.article.title}" to Trash.`);
+      }
+    },
+    []
+  );
+
+  const handleUndoTrashedArticle = useCallback(async () => {
+    if (!lastTrashedArticle) return;
+    const target = lastTrashedArticle;
+    const adapter = getPlatformAdapter();
+    const restored = await restoreArticleFromTrash(adapter, target.id);
+    setLastTrashedArticle(null);
+    if (restored) {
+      setRefreshBanner(`Restored "${target.title}" to Inbox.`);
+    }
+  }, [lastTrashedArticle]);
+
   const handleToggleFeedFilter = useCallback((feedId: string) => {
     setViewFilter((prev) => ({
       ...prev,
@@ -330,7 +358,7 @@ export function App() {
     for (const article of articles) {
       const state = articleStates[article.id];
       const sortTs =
-        article.feedId === MANUAL_FEED_ID
+        article.feedId === MANUAL_FEED_ID || article.feedId === PAPER_FEED_ID
           ? Math.max(article.fetchedAt || 0, article.publishedAt || 0, state?.isSavedTs ?? 0)
           : article.publishedAt;
       const entry: FeedItem = {
@@ -482,9 +510,11 @@ export function App() {
         title:
           id === MANUAL_FEED_ID
             ? 'Saved Links'
-            : id === 'pdf'
-              ? 'PDFs'
-              : (feedTitleMap.get(id) ?? id),
+            : id === PAPER_FEED_ID
+              ? PAPER_SOURCE_NAME
+              : id === 'pdf'
+                ? 'PDFs'
+                : (feedTitleMap.get(id) ?? id),
         count,
       }))
       .sort((a, b) => a.title.localeCompare(b.title));
@@ -736,13 +766,27 @@ export function App() {
         {refreshBanner && (
           <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
             <span>{refreshBanner}</span>
-            <button
-              type="button"
-              onClick={() => setRefreshBanner(null)}
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3">
+              {lastTrashedArticle && (
+                <button
+                  type="button"
+                  onClick={() => void handleUndoTrashedArticle()}
+                  className="font-semibold text-amber-700 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300"
+                >
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setRefreshBanner(null);
+                  setLastTrashedArticle(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -761,6 +805,7 @@ export function App() {
             inboxCountsByFeed={inboxCountsByFeed}
             isRefreshing={isRefreshing}
             onRefreshAll={handleRefreshAll}
+            onOpenArticle={(articleId) => setSelectedItem({ type: 'article', id: articleId })}
           />
         ) : (
           <div className="space-y-4">
@@ -808,6 +853,7 @@ export function App() {
               onToggleSave={(item) => void toggleSave(item)}
               onToggleArchive={(item) => void toggleArchive(item)}
               onToggleNotInterested={(item) => void toggleNotInterested(item)}
+              onDeleteArticle={(item) => void handleDeleteArticle(item)}
               onOpenFeeds={() => setActiveTab('feeds')}
             />
           </div>

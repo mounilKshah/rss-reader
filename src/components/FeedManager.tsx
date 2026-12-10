@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FilePlus2,
+  FileText,
   FolderSync,
   HardDrive,
   Layers,
@@ -14,7 +15,9 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Rss,
+  Search,
   Share2,
   Square,
   Trash2,
@@ -31,7 +34,7 @@ import {
   AdapterVerificationResult,
   verifyPlatformFileRoundtrip,
 } from '../platform/verifyAdapter';
-import { saveArticleUrl } from '../services/articleSaver';
+import { MANUAL_FEED_ID, saveArticleUrl } from '../services/articleSaver';
 import {
   isMacClusteringSupported,
   runMacClustering,
@@ -66,8 +69,21 @@ import {
   hydrateStoreFromDisk,
   pruneExpiredArticles,
 } from '../services/stateManager';
+import type { PaperRejectionReason } from '../services/paperExtractor';
+import {
+  emptyTrash,
+  permanentlyDeleteTrashedArticle,
+  purgeExpiredTrash,
+  restoreArticleFromTrash,
+  TRASH_RETENTION_MS,
+} from '../services/trashManager';
 import { useRssStore } from '../store/useRssStore';
-import type { Feed } from '../types/rss';
+import {
+  PAPER_FEED_ID,
+  PAPER_SOURCE_NAME,
+  type Article,
+  type Feed,
+} from '../types/rss';
 import { formatRelativeTime } from '../utils/format';
 import { isSafeHttpUrl } from '../utils/sanitize';
 import { OpmlImportModal } from './OpmlImportModal';
@@ -80,6 +96,7 @@ interface FeedManagerProps {
   inboxCountsByFeed?: Map<string, number>;
   isRefreshing: boolean;
   onRefreshAll: () => Promise<void>;
+  onOpenArticle?: (articleId: string) => void;
 }
 
 export function FeedManager({
@@ -88,11 +105,13 @@ export function FeedManager({
   inboxCountsByFeed,
   isRefreshing,
   onRefreshAll,
+  onOpenArticle,
 }: FeedManagerProps) {
   const deviceId = useRssStore((s) => s.deviceId);
   const syncRoot = useRssStore((s) => s.syncRoot);
   const setSyncRoot = useRssStore((s) => s.setSyncRoot);
   const clusters = useRssStore((s) => s.clusters);
+  const trashedArticles = useRssStore((s) => s.trashedArticles);
   const isClusteringRunning = useRssStore((s) => s.isClusteringRunning);
   const autoClusteringEnabled = useRssStore((s) => s.autoClusteringEnabled);
 
@@ -106,10 +125,26 @@ export function FeedManager({
   const [importingPdf, setImportingPdf] = useState(false);
   const [pdfImportError, setPdfImportError] = useState<string | null>(null);
   const [pdfImportNotice, setPdfImportNotice] = useState<string | null>(null);
+  const [parsingPaper, setParsingPaper] = useState(false);
+  const [paperProgress, setPaperProgress] = useState<{ page: number; total: number } | null>(null);
+  const [paperError, setPaperError] = useState<{
+    reason?: PaperRejectionReason;
+    message: string;
+  } | null>(null);
+  const [paperResult, setPaperResult] = useState<{
+    article: Article;
+    warnings: string[];
+  } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClearFeedId, setConfirmClearFeedId] = useState<string | null>(null);
   const [clearingFeedId, setClearingFeedId] = useState<string | null>(null);
   const [feedActionNotice, setFeedActionNotice] = useState<string | null>(null);
+  const [trashSearch, setTrashSearch] = useState('');
+  const [trashFeedFilter, setTrashFeedFilter] = useState<string>('all');
+  const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
+  const [trashNotice, setTrashNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -258,6 +293,36 @@ export function FeedManager({
     }
   };
 
+  const handleParseResearchPaper = async () => {
+    setPaperError(null);
+    setPaperResult(null);
+    setPaperProgress(null);
+    setParsingPaper(true);
+    try {
+      const adapter = getPlatformAdapter();
+      const outcome = await useRssStore
+        .getState()
+        .importResearchPaper(adapter, (page, total) => {
+          setPaperProgress({ page, total });
+        });
+      if (outcome.cancelled) {
+        return;
+      }
+      if (!outcome.ok) {
+        setPaperError({ reason: outcome.reason, message: outcome.message });
+        return;
+      }
+      setPaperResult({ article: outcome.article, warnings: outcome.warnings });
+    } catch (err) {
+      setPaperError({
+        message: err instanceof Error ? err.message : 'Failed to parse research paper PDF',
+      });
+    } finally {
+      setParsingPaper(false);
+      setPaperProgress(null);
+    }
+  };
+
   const handleDelete = async (feed: Feed) => {
     setError(null);
     setNotice(null);
@@ -383,6 +448,112 @@ export function FeedManager({
       );
     } finally {
       setRunningMaintenance(false);
+    }
+  };
+
+  const handlePurgeTrashNow = async () => {
+    setRunningMaintenance(true);
+    setMaintenanceStatus(null);
+    try {
+      const adapter = getPlatformAdapter();
+      const result = await purgeExpiredTrash(adapter);
+      await loadSyncDiagnostics();
+      setMaintenanceStatus(
+        result.purgedCount > 0
+          ? `Permanently deleted ${result.purgedCount} expired trash article(s) (>30 days).`
+          : 'No trashed articles older than 30 days.'
+      );
+    } finally {
+      setRunningMaintenance(false);
+    }
+  };
+
+  const resolveTrashFeedTitle = (feedId: string, sourceName?: string) => {
+    const matched = feeds.find((f) => f.id === feedId)?.title;
+    if (matched) return matched;
+    if (feedId === MANUAL_FEED_ID) return 'Saved Links';
+    if (feedId === PAPER_FEED_ID) return PAPER_SOURCE_NAME;
+    return sourceName || feedId;
+  };
+
+  const trashedCountByFeed = new Map<string, number>();
+  const trashFeedOptionsMap = new Map<string, string>();
+  for (const entry of trashedArticles) {
+    trashedCountByFeed.set(
+      entry.article.feedId,
+      (trashedCountByFeed.get(entry.article.feedId) ?? 0) + 1
+    );
+    if (!trashFeedOptionsMap.has(entry.article.feedId)) {
+      trashFeedOptionsMap.set(
+        entry.article.feedId,
+        resolveTrashFeedTitle(entry.article.feedId, entry.article.sourceName)
+      );
+    }
+  }
+  const trashFeedOptions = Array.from(trashFeedOptionsMap.entries())
+    .map(([id, title]) => ({ id, title }))
+    .sort((a, b) => a.title.localeCompare(b.title));
+
+  const filteredTrashedArticles = trashedArticles.filter((entry) => {
+    if (trashFeedFilter !== 'all' && entry.article.feedId !== trashFeedFilter) {
+      return false;
+    }
+    const query = trashSearch.trim().toLowerCase();
+    if (!query) return true;
+    const feedTitle = resolveTrashFeedTitle(entry.article.feedId, entry.article.sourceName);
+    return (
+      entry.article.title.toLowerCase().includes(query) ||
+      feedTitle.toLowerCase().includes(query) ||
+      (entry.article.author ?? '').toLowerCase().includes(query)
+    );
+  });
+
+  const handleRestoreTrashed = async (articleId: string, title: string) => {
+    setTrashNotice(null);
+    setTrashBusyId(articleId);
+    try {
+      const adapter = getPlatformAdapter();
+      const restored = await restoreArticleFromTrash(adapter, articleId);
+      if (restored) {
+        setTrashNotice(`Restored "${title}" to Inbox.`);
+      }
+    } catch (err) {
+      setTrashNotice(err instanceof Error ? err.message : 'Failed to restore article');
+    } finally {
+      setTrashBusyId(null);
+    }
+  };
+
+  const handlePermanentDeleteTrashed = async (articleId: string, title: string) => {
+    setTrashNotice(null);
+    setTrashBusyId(articleId);
+    try {
+      const adapter = getPlatformAdapter();
+      await permanentlyDeleteTrashedArticle(adapter, articleId);
+      setTrashNotice(`Permanently deleted "${title}" from Trash.`);
+    } catch (err) {
+      setTrashNotice(err instanceof Error ? err.message : 'Failed to delete trashed article');
+    } finally {
+      setTrashBusyId(null);
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    setTrashNotice(null);
+    setEmptyingTrash(true);
+    try {
+      const adapter = getPlatformAdapter();
+      const ids = await emptyTrash(adapter);
+      setConfirmEmptyTrash(false);
+      setTrashNotice(
+        ids.length > 0
+          ? `Permanently deleted ${ids.length} ${ids.length === 1 ? 'article' : 'articles'} from Trash.`
+          : 'Trash is already empty.'
+      );
+    } catch (err) {
+      setTrashNotice(err instanceof Error ? err.message : 'Failed to empty Trash');
+    } finally {
+      setEmptyingTrash(false);
     }
   };
 
@@ -695,7 +866,7 @@ export function FeedManager({
         </section>
 
         {/* Import Local PDF */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900">
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -736,6 +907,109 @@ export function FeedManager({
             <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
               {pdfImportNotice}
             </p>
+          )}
+        </section>
+
+        {/* Parse Research Paper (PDF) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Parse Research Paper (PDF)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Extract text from single- or two-column research paper PDFs into a mobile-friendly
+                article. Scanned PDFs requiring OCR will be rejected.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={parsingPaper}
+              onClick={() => void handleParseResearchPaper()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+            >
+              {parsingPaper ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Parsing…
+                </>
+              ) : (
+                <>
+                  <FileText className="h-4 w-4" />
+                  Select Research Paper PDF
+                </>
+              )}
+            </button>
+          </div>
+
+          {parsingPaper && (
+            <div className="mt-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                <span>
+                  {paperProgress && paperProgress.page > 0 && paperProgress.total > 0
+                    ? `Extracting page ${paperProgress.page} of ${paperProgress.total}...`
+                    : 'Analyzing readability...'}
+                </span>
+                {paperProgress && paperProgress.page > 0 && paperProgress.total > 0 && (
+                  <span className="tabular-nums">
+                    {Math.round((paperProgress.page / paperProgress.total) * 100)}%
+                  </span>
+                )}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  className="h-full bg-amber-500 transition-[width] duration-150"
+                  style={{
+                    width:
+                      paperProgress && paperProgress.page > 0 && paperProgress.total > 0
+                        ? `${Math.round((paperProgress.page / paperProgress.total) * 100)}%`
+                        : '20%',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {paperError && (
+            <div
+              role="alert"
+              className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200"
+            >
+              <p className="font-medium">{paperError.message}</p>
+              {paperError.reason === 'UNSUITABLE_LAYOUT' && (
+                <p className="mt-1 text-[11px] text-rose-700/90 dark:text-rose-300/90">
+                  Use <span className="font-semibold">Import PDF</span> to view it in the standard
+                  PDF reader instead.
+                </p>
+              )}
+            </div>
+          )}
+
+          {paperResult && (
+            <div className="mt-3 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{paperResult.article.title}</p>
+                  <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    {(paperResult.article.wordCount ?? 0).toLocaleString()} words · Added to Inbox
+                  </p>
+                </div>
+                {onOpenArticle && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenArticle(paperResult.article.id)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                  >
+                    Open Paper
+                  </button>
+                )}
+              </div>
+              {paperResult.warnings.length > 0 && (
+                <p className="rounded bg-amber-100/80 px-2 py-1 text-[11px] text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+                  {paperResult.warnings.join(' ')}
+                </p>
+              )}
+            </div>
           )}
         </section>
       </div>
@@ -799,6 +1073,7 @@ export function FeedManager({
             {feeds.map((feed) => {
               const count = articleCountsByFeed.get(feed.id) ?? 0;
               const inboxCount = inboxCountsByFeed?.get(feed.id) ?? count;
+              const trashedCount = trashedCountByFeed.get(feed.id) ?? 0;
               const isConfirmingClear = confirmClearFeedId === feed.id;
               const isClearing = clearingFeedId === feed.id;
               const safeUrl = isSafeHttpUrl(feed.url) ? feed.url : undefined;
@@ -830,6 +1105,24 @@ export function FeedManager({
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                       {count} {count === 1 ? 'article' : 'articles'} · {inboxCount} in inbox · Last
                       polled {formatRelativeTime(feed.lastPolledAt)}
+                      {trashedCount > 0 && (
+                        <>
+                          {' '}
+                          ·{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTrashFeedFilter(feed.id);
+                              document
+                                .getElementById('feed-trash-section')
+                                ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                            }}
+                            className="font-medium text-rose-600 hover:underline dark:text-rose-400"
+                          >
+                            {trashedCount} in trash
+                          </button>
+                        </>
+                      )}
                     </p>
                   </div>
 
@@ -888,6 +1181,172 @@ export function FeedManager({
               );
             })}
           </ul>
+        )}
+      </section>
+
+      {/* Feed Trash Bin (30-Day Retention) */}
+      <section
+        id="feed-trash-section"
+        aria-label="Trash Bin"
+        className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Trash2 className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Trash Bin ({trashedArticles.length})
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Deleted articles are moved to <code className="font-mono">trash/</code> and
+              automatically permanently deleted after 30 days.
+            </p>
+          </div>
+
+          {trashedArticles.length > 0 && (
+            confirmEmptyTrash ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={emptyingTrash}
+                  onClick={() => void handleEmptyTrash()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {emptyingTrash && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Confirm Empty Trash
+                </button>
+                <button
+                  type="button"
+                  disabled={emptyingTrash}
+                  onClick={() => setConfirmEmptyTrash(false)}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={emptyingTrash}
+                onClick={() => setConfirmEmptyTrash(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Empty Trash
+              </button>
+            )
+          )}
+        </div>
+
+        {trashNotice && (
+          <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+            {trashNotice}
+          </p>
+        )}
+
+        {trashedArticles.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            Trash is empty. Articles deleted from Inbox can be restored here for 30 days.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={trashSearch}
+                  onChange={(e) => setTrashSearch(e.target.value)}
+                  placeholder="Search deleted articles by title or feed…"
+                  aria-label="Search deleted articles"
+                  className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <select
+                value={trashFeedFilter}
+                onChange={(e) => setTrashFeedFilter(e.target.value)}
+                aria-label="Filter trash by feed"
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="all">All Feeds ({trashedArticles.length})</option>
+                {trashFeedOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.title} ({trashedCountByFeed.get(opt.id) ?? 0})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredTrashedArticles.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                No deleted articles match the current filter.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+                {filteredTrashedArticles.map((entry) => {
+                  const sourceTitle = resolveTrashFeedTitle(
+                    entry.article.feedId,
+                    entry.article.sourceName
+                  );
+                  const daysRemaining = Math.max(
+                    0,
+                    Math.ceil((entry.trashedAt + TRASH_RETENTION_MS - Date.now()) / 86_400_000)
+                  );
+                  const busy = trashBusyId === entry.id || emptyingTrash;
+
+                  return (
+                    <li
+                      key={entry.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {entry.article.title}
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            {sourceTitle}
+                          </span>
+                          <span aria-hidden="true"> · </span>
+                          <span>Deleted {formatRelativeTime(entry.trashedAt)}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span className="tabular-nums">
+                            {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRestoreTrashed(entry.id, entry.article.title)}
+                          aria-label={`Restore ${entry.article.title}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Restore
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handlePermanentDeleteTrashed(entry.id, entry.article.title)
+                          }
+                          aria-label={`Delete forever ${entry.article.title}`}
+                          title="Permanently delete from Trash"
+                          className="rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 dark:border-slate-800 dark:text-slate-400 dark:hover:border-rose-800 dark:hover:bg-rose-950/50 dark:hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         )}
       </section>
 
@@ -1163,6 +1622,14 @@ export function FeedManager({
                     Prune Expired (&gt;90d)
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={runningMaintenance}
+                  onClick={() => void handlePurgeTrashNow()}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Purge Trash (&gt;30d)
+                </button>
               </div>
 
               {logDiagnostics && (

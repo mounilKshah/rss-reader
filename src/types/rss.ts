@@ -26,6 +26,9 @@ export interface Feed {
   lastPolledAt: number; // Epoch ms
 }
 
+export const PAPER_FEED_ID = 'paper';
+export const PAPER_SOURCE_NAME = 'Research Papers';
+
 export interface Article {
   id: string;           // SHA-256(feedId + ":" + (guid || normalizedUrl))[:16]
   feedId: string;       // Feed ID from feeds.json, or "manual" for standalone saved URLs
@@ -75,4 +78,14 @@ export interface Cluster {
 export interface ClusterFile {
   updatedAt: number;
   clusters: Cluster[];
+}
+
+export interface TrashedArticle {
+  id: string;
+  article: Article;
+  trashedAt: number; // Epoch ms when moved to trash
+  wasSaved?: boolean;
+  wasArchived?: boolean;
+  wasNotInterested?: boolean;
+  readPercentage?: number;
 }

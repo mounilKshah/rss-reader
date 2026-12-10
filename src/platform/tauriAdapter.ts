@@ -4,6 +4,7 @@ import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plug
 import {
   exists,
   readDir,
+  readFile,
   readTextFile,
   remove,
   rename,
@@ -15,7 +16,9 @@ import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
   ExportTextFileResult,
   HttpResponse,
+  MAX_PAPER_PDF_BYTES,
   PdfFileEntry,
+  PickedPdfBytes,
   PickedTextFile,
   PlatformAdapter,
   isIgnoredPdfEntry,
@@ -226,6 +229,40 @@ export class TauriPlatformAdapter implements PlatformAdapter {
       srcPath,
       destDir: pdfsDir,
     });
+  }
+
+  async pickPdfBytes(): Promise<PickedPdfBytes> {
+    const selected = await openFileDialog({
+      title: 'Select Research Paper PDF',
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (!selected) {
+      return { cancelled: true };
+    }
+
+    const srcPath = Array.isArray(selected) ? selected[0] : selected;
+    if (!srcPath) {
+      return { cancelled: true };
+    }
+
+    const info = await stat(srcPath);
+    if (info.size > MAX_PAPER_PDF_BYTES) {
+      throw new Error(
+        `PDF exceeds the ${Math.round(MAX_PAPER_PDF_BYTES / (1024 * 1024))} MiB limit for text extraction.`
+      );
+    }
+
+    const raw = await readFile(srcPath);
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const name = srcPath.split(/[\\/]/).pop() || 'paper.pdf';
+    return {
+      cancelled: false,
+      name,
+      bytes,
+      fileSize: bytes.byteLength,
+    };
   }
 
   async exportTextFile(

@@ -60,6 +60,7 @@ interface ArticleListProps {
   onToggleSave: (item: FeedItem) => void;
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
+  onDeleteArticle?: (item: Extract<FeedItem, { type: 'article' }>) => void;
   onOpenFeeds: () => void;
 }
 
@@ -102,12 +103,14 @@ function TriageButtons({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onDeleteArticle,
 }: {
   item: FeedItem;
   state?: ReadingState;
   onToggleSave: (item: FeedItem) => void;
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
+  onDeleteArticle?: (item: Extract<FeedItem, { type: 'article' }>) => void;
 }) {
   const isSaved = state?.isSaved ?? false;
   const isArchived = state?.isArchived ?? false;
@@ -159,6 +162,19 @@ function TriageButtons({
         <EyeOff className="h-3.5 w-3.5" />
         Not Interested
       </button>
+
+      {onDeleteArticle && item.type === 'article' && (
+        <button
+          type="button"
+          onClick={() => onDeleteArticle(item)}
+          aria-label={`Delete ${item.article.title}`}
+          title="Move article to Trash"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-800 dark:text-slate-400 dark:hover:border-rose-800 dark:hover:bg-rose-950/50 dark:hover:text-rose-300"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          Delete
+        </button>
+      )}
     </div>
   );
 }
@@ -179,6 +195,7 @@ function ArticleCard({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onDeleteArticle,
 }: {
   item: Extract<FeedItem, { type: 'article' }>;
   isSelected: boolean;
@@ -195,6 +212,7 @@ function ArticleCard({
   onToggleSave: (item: FeedItem) => void;
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
+  onDeleteArticle?: (item: Extract<FeedItem, { type: 'article' }>) => void;
 }) {
   const { article, state, feedTitle } = item;
   const authorName = item.normalizedAuthor ?? normalizeAuthor(article.author);
@@ -323,6 +341,7 @@ function ArticleCard({
         onToggleSave={onToggleSave}
         onToggleArchive={onToggleArchive}
         onToggleNotInterested={onToggleNotInterested}
+        onDeleteArticle={onDeleteArticle}
       />
 
       {readPct > 0 && readPct < 90 && (
@@ -453,6 +472,7 @@ export function ArticleList({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onDeleteArticle,
   onOpenFeeds,
 }: ArticleListProps) {
   const [confirmingClearFeedId, setConfirmingClearFeedId] = useState<string | null>(null);
@@ -622,6 +642,7 @@ export function ArticleList({
         onToggleSave={onToggleSave}
         onToggleArchive={onToggleArchive}
         onToggleNotInterested={onToggleNotInterested}
+        onDeleteArticle={view === 'inbox' ? onDeleteArticle : undefined}
       />
     );
   };
