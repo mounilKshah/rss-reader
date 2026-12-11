@@ -38,6 +38,7 @@ export interface ReadingState {
   isNotInterestedTs: number;
   isDeletedTs?: number;
   readPercentageTs?: number;
+  progressResetTs?: number;
   pdfPositionTs?: number;
 }
 

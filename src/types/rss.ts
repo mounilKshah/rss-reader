@@ -62,6 +62,7 @@ export type StateEvent = {
   isNotInterestedTs?: number;
   isDeletedTs?: number;
   readPercentageTs?: number;
+  progressResetTs?: number;
   pdfPositionTs?: number;
 } & ({ itemId: string } | { articleId: string });
 

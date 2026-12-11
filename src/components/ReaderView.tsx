@@ -8,6 +8,7 @@ import {
   EyeOff,
   Layers,
   Moon,
+  RotateCcw,
   Sun,
 } from 'lucide-react';
 import { useActiveReadingTimer } from '../hooks/useActiveReadingTimer';
@@ -41,6 +42,7 @@ interface ReaderViewProps {
   onToggleSave: (article: Article) => void;
   onToggleArchive: (article: Article) => void;
   onToggleNotInterested: (article: Article) => void;
+  onResetProgress?: (article: Article) => void;
 }
 
 export function ReaderView({
@@ -54,10 +56,12 @@ export function ReaderView({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onResetProgress,
 }: ReaderViewProps) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const isRestoringRef = useRef(false);
+  const resetReleaseRafRef = useRef<number>(0);
   const [restoreForArticleId, setRestoreForArticleId] = useState<string | null>(null);
   const [dismissedForArticleId, setDismissedForArticleId] = useState<string | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
@@ -128,6 +132,31 @@ export function ReaderView({
   const handleBackToTop = useCallback(() => {
     setRestoreForArticleId(null);
     window.scrollTo?.({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleResetProgressClick = useCallback(() => {
+    if (!onResetProgress) return;
+    setRestoreForArticleId(null);
+    setDismissedForArticleId(article.id);
+    isRestoringRef.current = true;
+    onResetProgress(article);
+    window.scrollTo?.({ top: 0, behavior: 'instant' as ScrollBehavior });
+    if (typeof requestAnimationFrame === 'function') {
+      cancelAnimationFrame(resetReleaseRafRef.current);
+      resetReleaseRafRef.current = requestAnimationFrame(() => {
+        isRestoringRef.current = false;
+      });
+    } else {
+      isRestoringRef.current = false;
+    }
+  }, [article, onResetProgress]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(resetReleaseRafRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -331,6 +360,20 @@ export function ReaderView({
               <span className="hidden sm:inline">Not Interested</span>
               <span className="sm:hidden">Hide</span>
             </button>
+
+            {onResetProgress && readPct > 0 && (
+              <button
+                type="button"
+                onClick={handleResetProgressClick}
+                aria-label="Mark unread"
+                title="Reset reading progress"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900 sm:flex-initial sm:text-sm"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span className="hidden sm:inline">Mark Unread</span>
+                <span className="sm:hidden">Unread</span>
+              </button>
+            )}
           </div>
 
           {safeExternalUrl && (

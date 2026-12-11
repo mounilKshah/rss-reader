@@ -206,6 +206,8 @@ export async function loadStateFromDisk(
 
   const folded: Record<string, ArticleState> = {};
 
+  const allEvents: StateEvent[] = [];
+
   for (const filename of ndjsonFiles) {
     const raw = await adapter.readTextFile(`${STATE_DIR}/${filename}`);
     if (!raw) continue;
@@ -214,10 +216,16 @@ export async function loadStateFromDisk(
     }
     const events = parseNdjsonLines(raw);
     for (const event of events) {
-      const itemId = resolveEventItemId(event);
-      if (!itemId) continue;
-      folded[itemId] = foldStateEvent(folded[itemId], event);
+      allEvents.push(event);
     }
+  }
+
+  allEvents.sort((a, b) => a.ts - b.ts);
+
+  for (const event of allEvents) {
+    const itemId = resolveEventItemId(event);
+    if (!itemId) continue;
+    folded[itemId] = foldStateEvent(folded[itemId], event);
   }
 
   return folded;
@@ -264,6 +272,7 @@ export async function appendStateEventsBatch(
 interface FoldedDeviceEntry {
   state: ArticleState;
   hasReadPercentage: boolean;
+  hasProgressReset: boolean;
   hasPdfPosition: boolean;
   hasSaved: boolean;
   hasArchived: boolean;
@@ -285,6 +294,9 @@ function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
       hasReadPercentage:
         (existing?.hasReadPercentage ?? false) ||
         (typeof event.readPercentage === 'number' && Number.isFinite(event.readPercentage)),
+      hasProgressReset:
+        (existing?.hasProgressReset ?? false) ||
+        (typeof event.progressResetTs === 'number' && Number.isFinite(event.progressResetTs)),
       hasPdfPosition:
         (existing?.hasPdfPosition ?? false) || Boolean(normalizePdfPosition(event.pdfPosition)),
       hasSaved: (existing?.hasSaved ?? false) || typeof event.isSaved === 'boolean',
@@ -306,15 +318,17 @@ function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
       itemType: state.itemType,
       ...(state.itemType === 'article' ? { articleId: state.itemId } : {}),
       ...(state.feedId ? { feedId: state.feedId } : {}),
-      ...(entry.hasReadPercentage
+      ...(entry.hasReadPercentage || entry.hasProgressReset
         ? {
             readPercentage: state.readPercentage,
-            ...(state.itemType === 'pdf' &&
-            state.readPercentageTs !== undefined &&
+            ...(state.readPercentageTs !== undefined &&
             state.readPercentageTs !== state.updatedAt
               ? { readPercentageTs: state.readPercentageTs }
               : {}),
           }
+        : {}),
+      ...(entry.hasProgressReset && (state.progressResetTs ?? 0) > 0
+        ? { progressResetTs: state.progressResetTs }
         : {}),
       ...(entry.hasPdfPosition && state.pdfPosition
         ? {

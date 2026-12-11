@@ -64,9 +64,35 @@ export function useArticleActions(adapter?: PlatformAdapter) {
     [toggleBooleanFlag]
   );
 
+  const resetProgress = useCallback(
+    async (item: ActionableItem) => {
+      const activeAdapter = adapter ?? getPlatformAdapter();
+      const target = resolveActionTarget(item);
+      const current = useRssStore.getState().articleStates[target.itemId];
+      const resetTs = Math.max(
+        Date.now(),
+        (current?.readPercentageTs ?? 0) + 1,
+        (current?.progressResetTs ?? 0) + 1
+      );
+
+      await appendStateEvent(activeAdapter, {
+        itemId: target.itemId,
+        itemType: target.itemType,
+        ...(target.itemType === 'article' ? { articleId: target.itemId } : {}),
+        feedId: target.feedId,
+        readPercentage: 0,
+        readPercentageTs: resetTs,
+        progressResetTs: resetTs,
+        ts: resetTs,
+      });
+    },
+    [adapter]
+  );
+
   return {
     toggleSave,
     toggleArchive,
     toggleNotInterested,
+    resetProgress,
   };
 }

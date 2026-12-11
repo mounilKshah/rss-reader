@@ -35,7 +35,9 @@ export function useReadTracker(
 
     let cancelled = false;
     const activeAdapter = adapter ?? getPlatformAdapter();
-    const initialPct = useRssStore.getState().articleStates[articleId]?.readPercentage ?? 0;
+    const initialState = useRssStore.getState().articleStates[articleId];
+    const initialPct = initialState?.readPercentage ?? 0;
+    let lastResetTs = initialState?.progressResetTs ?? 0;
     maxPctRef.current = initialPct;
 
     if (progressBarRef?.current) {
@@ -45,13 +47,15 @@ export function useReadTracker(
     const persistProgress = async (pct: number) => {
       if (cancelled || pct <= maxPctRef.current) return;
       maxPctRef.current = pct;
+      const now = Math.max(Date.now(), lastResetTs);
 
       try {
         await appendStateEvent(activeAdapter, {
           articleId,
           feedId,
           readPercentage: pct,
-          ts: Date.now(),
+          readPercentageTs: now,
+          ts: now,
         });
       } catch {
         // Non-fatal: Zustand already updated optimistically; next scroll/flush retries if higher
@@ -102,6 +106,20 @@ export function useReadTracker(
     window.addEventListener('scroll', handleScroll, { passive: true });
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
+    const unsubscribe = useRssStore.subscribe((state) => {
+      const nextState = state.articleStates[articleId];
+      const nextResetTs = nextState?.progressResetTs ?? 0;
+      if (nextResetTs > lastResetTs) {
+        lastResetTs = nextResetTs;
+        const nextPct = nextState?.readPercentage ?? 0;
+        maxPctRef.current = nextPct;
+        throttledPersist.cancel();
+        if (progressBarRef?.current) {
+          progressBarRef.current.style.width = `${nextPct}%`;
+        }
+      }
+    });
+
     let appStateListenerHandle: { remove: () => Promise<void> } | null = null;
     if (Capacitor.isNativePlatform()) {
       void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
@@ -123,6 +141,7 @@ export function useReadTracker(
 
     return () => {
       cancelled = true;
+      unsubscribe();
       throttledPersist.flush();
       throttledPersist.cancel();
       window.removeEventListener('scroll', handleScroll);

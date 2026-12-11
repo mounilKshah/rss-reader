@@ -211,7 +211,7 @@ export function App() {
 
   useAppLifecycle({ onBackButton: handleBackNavigation });
 
-  const { toggleSave, toggleArchive, toggleNotInterested } = useArticleActions();
+  const { toggleSave, toggleArchive, toggleNotInterested, resetProgress } = useArticleActions();
 
   const handleRefreshAll = useCallback(async () => {
     setIsRefreshing(true);
@@ -628,6 +628,7 @@ export function App() {
         onToggleSave={(art) => void toggleSave(art)}
         onToggleArchive={(art) => void toggleArchive(art)}
         onToggleNotInterested={(art) => void toggleNotInterested(art)}
+        onResetProgress={(art) => void resetProgress(art)}
       />
     );
   }
@@ -853,6 +854,7 @@ export function App() {
               onToggleSave={(item) => void toggleSave(item)}
               onToggleArchive={(item) => void toggleArchive(item)}
               onToggleNotInterested={(item) => void toggleNotInterested(item)}
+              onResetProgress={(item) => void resetProgress(item)}
               onDeleteArticle={(item) => void handleDeleteArticle(item)}
               onOpenFeeds={() => setActiveTab('feeds')}
             />

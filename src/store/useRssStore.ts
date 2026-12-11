@@ -147,6 +147,7 @@ export function foldStateEvent(
         isNotInterestedTs: 0,
         isDeletedTs: 0,
         readPercentageTs: 0,
+        progressResetTs: 0,
         pdfPositionTs: 0,
         updatedAt: 0,
       };
@@ -172,6 +173,10 @@ export function foldStateEvent(
     typeof event.readPercentageTs === 'number' && Number.isFinite(event.readPercentageTs)
       ? event.readPercentageTs
       : eventTs;
+  const incomingResetTs =
+    typeof event.progressResetTs === 'number' && Number.isFinite(event.progressResetTs)
+      ? event.progressResetTs
+      : 0;
   const pdfPositionTs =
     typeof event.pdfPositionTs === 'number' && Number.isFinite(event.pdfPositionTs)
       ? event.pdfPositionTs
@@ -185,19 +190,36 @@ export function foldStateEvent(
     notInterestedTs,
     deletedTs,
     readPercentageTs,
+    incomingResetTs,
     pdfPositionTs
   );
 
+  const prevResetTs = next.progressResetTs ?? 0;
+  const effectiveResetTs = Math.max(prevResetTs, incomingResetTs);
+
+  if (incomingResetTs > prevResetTs) {
+    next.progressResetTs = incomingResetTs;
+    if ((next.readPercentageTs ?? 0) <= incomingResetTs) {
+      next.readPercentage = 0;
+      next.readPercentageTs = incomingResetTs;
+    }
+  }
+
   if (typeof event.readPercentage === 'number' && Number.isFinite(event.readPercentage)) {
     const clamped = Math.max(0, Math.min(100, event.readPercentage));
-    if (next.itemType === 'pdf') {
-      if (readPercentageTs >= (next.readPercentageTs ?? 0)) {
+    if (readPercentageTs >= effectiveResetTs) {
+      if (next.itemType === 'pdf') {
+        if (readPercentageTs >= (next.readPercentageTs ?? 0)) {
+          next.readPercentage = clamped;
+          next.readPercentageTs = readPercentageTs;
+        }
+      } else if (incomingResetTs > prevResetTs && readPercentageTs === incomingResetTs) {
         next.readPercentage = clamped;
         next.readPercentageTs = readPercentageTs;
+      } else {
+        next.readPercentage = Math.max(next.readPercentage, clamped);
+        next.readPercentageTs = Math.max(next.readPercentageTs ?? 0, readPercentageTs);
       }
-    } else {
-      next.readPercentage = Math.max(next.readPercentage, clamped);
-      next.readPercentageTs = Math.max(next.readPercentageTs ?? 0, readPercentageTs);
     }
   }
 
@@ -312,11 +334,16 @@ export const useRssStore = create<RssStoreState>((set) => ({
           articleId: incomingState.articleId,
           itemType: incomingState.itemType,
           feedId: incomingState.feedId,
-          ...(incomingState.readPercentage > 0 || readPercentageTs > 0
+          ...(incomingState.readPercentage > 0 ||
+          readPercentageTs > 0 ||
+          (incomingState.progressResetTs ?? 0) > 0
             ? {
                 readPercentage: incomingState.readPercentage,
                 readPercentageTs,
               }
+            : {}),
+          ...((incomingState.progressResetTs ?? 0) > 0
+            ? { progressResetTs: incomingState.progressResetTs }
             : {}),
           ...(incomingState.pdfPosition
             ? {
@@ -351,6 +378,7 @@ export const useRssStore = create<RssStoreState>((set) => ({
           folded.updatedAt !== existing.updatedAt ||
           folded.readPercentage !== existing.readPercentage ||
           folded.readPercentageTs !== existing.readPercentageTs ||
+          (folded.progressResetTs ?? 0) !== (existing.progressResetTs ?? 0) ||
           folded.pdfPositionTs !== existing.pdfPositionTs ||
           folded.pdfPosition?.page !== existing.pdfPosition?.page ||
           folded.pdfPosition?.yRatio !== existing.pdfPosition?.yRatio ||

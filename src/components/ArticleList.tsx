@@ -12,6 +12,7 @@ import {
   List,
   Loader2,
   Play,
+  RotateCcw,
   Rss,
   Square,
   Trash2,
@@ -60,6 +61,7 @@ interface ArticleListProps {
   onToggleSave: (item: FeedItem) => void;
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
+  onResetProgress?: (item: Extract<FeedItem, { type: 'article' }>) => void;
   onDeleteArticle?: (item: Extract<FeedItem, { type: 'article' }>) => void;
   onOpenFeeds: () => void;
 }
@@ -103,6 +105,7 @@ function TriageButtons({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onResetProgress,
   onDeleteArticle,
 }: {
   item: FeedItem;
@@ -110,6 +113,7 @@ function TriageButtons({
   onToggleSave: (item: FeedItem) => void;
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
+  onResetProgress?: (item: Extract<FeedItem, { type: 'article' }>) => void;
   onDeleteArticle?: (item: Extract<FeedItem, { type: 'article' }>) => void;
 }) {
   const isSaved = state?.isSaved ?? false;
@@ -163,6 +167,19 @@ function TriageButtons({
         Not Interested
       </button>
 
+      {onResetProgress && item.type === 'article' && (state?.readPercentage ?? 0) > 0 && (
+        <button
+          type="button"
+          onClick={() => onResetProgress(item)}
+          aria-label={`Mark ${item.article.title} unread`}
+          title="Reset reading progress"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Mark Unread
+        </button>
+      )}
+
       {onDeleteArticle && item.type === 'article' && (
         <button
           type="button"
@@ -195,6 +212,7 @@ function ArticleCard({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onResetProgress,
   onDeleteArticle,
 }: {
   item: Extract<FeedItem, { type: 'article' }>;
@@ -212,6 +230,7 @@ function ArticleCard({
   onToggleSave: (item: FeedItem) => void;
   onToggleArchive: (item: FeedItem) => void;
   onToggleNotInterested: (item: FeedItem) => void;
+  onResetProgress?: (item: Extract<FeedItem, { type: 'article' }>) => void;
   onDeleteArticle?: (item: Extract<FeedItem, { type: 'article' }>) => void;
 }) {
   const { article, state, feedTitle } = item;
@@ -341,6 +360,7 @@ function ArticleCard({
         onToggleSave={onToggleSave}
         onToggleArchive={onToggleArchive}
         onToggleNotInterested={onToggleNotInterested}
+        onResetProgress={onResetProgress}
         onDeleteArticle={onDeleteArticle}
       />
 
@@ -472,6 +492,7 @@ export function ArticleList({
   onToggleSave,
   onToggleArchive,
   onToggleNotInterested,
+  onResetProgress,
   onDeleteArticle,
   onOpenFeeds,
 }: ArticleListProps) {
@@ -642,6 +663,7 @@ export function ArticleList({
         onToggleSave={onToggleSave}
         onToggleArchive={onToggleArchive}
         onToggleNotInterested={onToggleNotInterested}
+        onResetProgress={onResetProgress}
         onDeleteArticle={view === 'inbox' ? onDeleteArticle : undefined}
       />
     );
