@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   CheckCircle2,
@@ -68,8 +68,17 @@ import {
   getDeviceLogDiagnostics,
   hydrateStoreFromDisk,
   pruneExpiredArticles,
+  reloadStateAndMetadataFromDisk,
 } from '../services/stateManager';
-import type { PaperRejectionReason } from '../services/paperExtractor';
+import {
+  fetchMinerUFailed,
+  fetchMinerUHealth,
+  retryMinerUJob,
+  type MinerUFailedJob,
+  type MinerUHealthStatus,
+  type PaperExtractionTier,
+  type QueuedPaperResult,
+} from '../services/paperQueue';
 import {
   emptyTrash,
   permanentlyDeleteTrashedArticle,
@@ -81,7 +90,6 @@ import { useRssStore } from '../store/useRssStore';
 import {
   PAPER_FEED_ID,
   PAPER_SOURCE_NAME,
-  type Article,
   type Feed,
 } from '../types/rss';
 import { formatRelativeTime } from '../utils/format';
@@ -111,6 +119,7 @@ export function FeedManager({
   const syncRoot = useRssStore((s) => s.syncRoot);
   const setSyncRoot = useRssStore((s) => s.setSyncRoot);
   const clusters = useRssStore((s) => s.clusters);
+  const articles = useRssStore((s) => s.articles);
   const trashedArticles = useRssStore((s) => s.trashedArticles);
   const isClusteringRunning = useRssStore((s) => s.isClusteringRunning);
   const autoClusteringEnabled = useRssStore((s) => s.autoClusteringEnabled);
@@ -125,16 +134,14 @@ export function FeedManager({
   const [importingPdf, setImportingPdf] = useState(false);
   const [pdfImportError, setPdfImportError] = useState<string | null>(null);
   const [pdfImportNotice, setPdfImportNotice] = useState<string | null>(null);
+  const [paperTier, setPaperTier] = useState<PaperExtractionTier>('flash');
   const [parsingPaper, setParsingPaper] = useState(false);
-  const [paperProgress, setPaperProgress] = useState<{ page: number; total: number } | null>(null);
-  const [paperError, setPaperError] = useState<{
-    reason?: PaperRejectionReason;
-    message: string;
-  } | null>(null);
-  const [paperResult, setPaperResult] = useState<{
-    article: Article;
-    warnings: string[];
-  } | null>(null);
+  const [paperError, setPaperError] = useState<string | null>(null);
+  const [paperQueued, setPaperQueued] = useState<QueuedPaperResult | null>(null);
+  const [mineruHealth, setMineruHealth] = useState<MinerUHealthStatus | null>(null);
+  const [mineruFailed, setMineruFailed] = useState<MinerUFailedJob[]>([]);
+  const [retryingHash, setRetryingHash] = useState<string | null>(null);
+  const lastCompletedTsRef = useRef<number | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClearFeedId, setConfirmClearFeedId] = useState<string | null>(null);
   const [clearingFeedId, setClearingFeedId] = useState<string | null>(null);
@@ -189,6 +196,52 @@ export function FeedManager({
       void adapter.hasAllFilesAccess().then(setAndroidAllFilesGranted);
     }
   }, []);
+
+  const refreshMinerUStatus = useCallback(async () => {
+    const adapter = getPlatformAdapter();
+    if (adapter.deviceId !== 'mac') return null;
+
+    const health = await fetchMinerUHealth(adapter);
+    setMineruHealth(health);
+    if (!health) {
+      setMineruFailed([]);
+      return null;
+    }
+
+    const completedAt = health.lastCompleted?.completedAt ?? null;
+    if (completedAt !== null && completedAt !== lastCompletedTsRef.current) {
+      const hadPrevious = lastCompletedTsRef.current !== null;
+      lastCompletedTsRef.current = completedAt;
+      if (hadPrevious) {
+        void reloadStateAndMetadataFromDisk(adapter).catch(() => {});
+      }
+    }
+
+    if (health.failedCount > 0) {
+      const failed = await fetchMinerUFailed(adapter);
+      setMineruFailed(failed);
+    } else {
+      setMineruFailed([]);
+    }
+    return health;
+  }, []);
+
+  useEffect(() => {
+    void refreshMinerUStatus();
+  }, [refreshMinerUStatus]);
+
+  const shouldPollMinerU =
+    Boolean(mineruHealth?.activeJob) ||
+    (mineruHealth?.queueDepth ?? 0) > 0 ||
+    Boolean(paperQueued && getPlatformAdapter().deviceId === 'mac');
+
+  useEffect(() => {
+    if (!shouldPollMinerU) return;
+    const interval = setInterval(() => {
+      void refreshMinerUStatus();
+    }, 2500);
+    return () => clearInterval(interval);
+  }, [shouldPollMinerU, refreshMinerUStatus]);
 
   const loadSyncDiagnostics = async () => {
     const adapter = getPlatformAdapter();
@@ -295,31 +348,37 @@ export function FeedManager({
 
   const handleParseResearchPaper = async () => {
     setPaperError(null);
-    setPaperResult(null);
-    setPaperProgress(null);
+    setPaperQueued(null);
     setParsingPaper(true);
     try {
       const adapter = getPlatformAdapter();
-      const outcome = await useRssStore
-        .getState()
-        .importResearchPaper(adapter, (page, total) => {
-          setPaperProgress({ page, total });
-        });
+      const outcome = await useRssStore.getState().queueResearchPaper(paperTier, adapter);
       if (outcome.cancelled) {
         return;
       }
-      if (!outcome.ok) {
-        setPaperError({ reason: outcome.reason, message: outcome.message });
-        return;
+      setPaperQueued(outcome);
+      if (adapter.deviceId === 'mac') {
+        void refreshMinerUStatus();
       }
-      setPaperResult({ article: outcome.article, warnings: outcome.warnings });
     } catch (err) {
-      setPaperError({
-        message: err instanceof Error ? err.message : 'Failed to parse research paper PDF',
-      });
+      setPaperError(err instanceof Error ? err.message : 'Failed to queue research paper PDF');
     } finally {
       setParsingPaper(false);
-      setPaperProgress(null);
+    }
+  };
+
+  const handleRetryFailedPaper = async (partialHash: string) => {
+    setRetryingHash(partialHash);
+    setPaperError(null);
+    try {
+      const res = await retryMinerUJob(partialHash);
+      if (!res) {
+        setPaperError('Could not reach local MinerU daemon on 127.0.0.1:8765.');
+        return;
+      }
+      await refreshMinerUStatus();
+    } finally {
+      setRetryingHash(null);
     }
   };
 
@@ -912,60 +971,67 @@ export function FeedManager({
 
         {/* Parse Research Paper (PDF) */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 Parse Research Paper (PDF)
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Extract text from single- or two-column research paper PDFs into a mobile-friendly
-                article. Scanned PDFs requiring OCR will be rejected.
+                Queues a PDF into <code className="font-mono">paper_inbox/</code> for Mac MinerU
+                extraction into a mobile-friendly Inbox article.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={parsingPaper}
-              onClick={() => void handleParseResearchPaper()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
-            >
-              {parsingPaper ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Parsing…
-                </>
-              ) : (
-                <>
-                  <FileText className="h-4 w-4" />
-                  Select Research Paper PDF
-                </>
-              )}
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="sr-only" htmlFor="paper-extraction-tier">
+                Extraction Mode
+              </label>
+              <select
+                id="paper-extraction-tier"
+                aria-label="Extraction Mode"
+                value={paperTier}
+                disabled={parsingPaper}
+                onChange={(e) => setPaperTier(e.target.value as PaperExtractionTier)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="flash">Fast (Digital Papers)</option>
+                <option value="basic">Balanced (Light Scans)</option>
+                <option value="standard">Standard (Math / Tables / Scans)</option>
+              </select>
+
+              <button
+                type="button"
+                disabled={parsingPaper}
+                onClick={() => void handleParseResearchPaper()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+              >
+                {parsingPaper ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Queuing…
+                  </>
+                ) : (
+                  <>
+                    <FileText className="h-4 w-4" />
+                    Select Research Paper PDF
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
-          {parsingPaper && (
-            <div className="mt-3 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-                <span>
-                  {paperProgress && paperProgress.page > 0 && paperProgress.total > 0
-                    ? `Extracting page ${paperProgress.page} of ${paperProgress.total}...`
-                    : 'Analyzing readability...'}
+          {mineruHealth && (
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                  {mineruHealth.activeJob
+                    ? `Extracting ${mineruHealth.activeJob.fileName}…`
+                    : 'Mac MinerU daemon online'}
                 </span>
-                {paperProgress && paperProgress.page > 0 && paperProgress.total > 0 && (
-                  <span className="tabular-nums">
-                    {Math.round((paperProgress.page / paperProgress.total) * 100)}%
-                  </span>
-                )}
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                <div
-                  className="h-full bg-amber-500 transition-[width] duration-150"
-                  style={{
-                    width:
-                      paperProgress && paperProgress.page > 0 && paperProgress.total > 0
-                        ? `${Math.round((paperProgress.page / paperProgress.total) * 100)}%`
-                        : '20%',
-                  }}
-                />
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Queue: {mineruHealth.queueDepth} · Processed: {mineruHealth.processedCount}
+                </span>
               </div>
             </div>
           )}
@@ -975,40 +1041,71 @@ export function FeedManager({
               role="alert"
               className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200"
             >
-              <p className="font-medium">{paperError.message}</p>
-              {paperError.reason === 'UNSUITABLE_LAYOUT' && (
-                <p className="mt-1 text-[11px] text-rose-700/90 dark:text-rose-300/90">
-                  Use <span className="font-semibold">Import PDF</span> to view it in the standard
-                  PDF reader instead.
-                </p>
-              )}
+              <p className="font-medium">{paperError}</p>
             </div>
           )}
 
-          {paperResult && (
-            <div className="mt-3 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-200">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">{paperResult.article.title}</p>
-                  <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
-                    {(paperResult.article.wordCount ?? 0).toLocaleString()} words · Added to Inbox
-                  </p>
+          {paperQueued && (() => {
+            const readyArticle = articles.find((a) => a.id === paperQueued.articleId);
+            const isPhone = runtime === 'capacitor' || deviceId === 'android';
+            return (
+              <div className="mt-3 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{paperQueued.originalName}</p>
+                    <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                      {readyArticle
+                        ? `Extracted (${(readyArticle.wordCount ?? 0).toLocaleString()} words) · Ready in Inbox`
+                        : isPhone
+                          ? 'Queued for Mac extraction. Once synced and processed, the paper will appear in your Inbox.'
+                          : `Queued in paper_inbox/ (${paperQueued.tier} mode). ${
+                              mineruHealth
+                                ? mineruHealth.activeJob
+                                  ? `Daemon status: processing ${mineruHealth.activeJob.fileName} (queue: ${mineruHealth.queueDepth}).`
+                                  : `Daemon status: ready (queue: ${mineruHealth.queueDepth}).`
+                                : 'Mac extractor daemon will process it automatically when running.'
+                            }`}
+                    </p>
+                  </div>
+                  {readyArticle && onOpenArticle && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenArticle(readyArticle.id)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                    >
+                      Open Paper
+                    </button>
+                  )}
                 </div>
-                {onOpenArticle && (
+              </div>
+            );
+          })()}
+
+          {mineruFailed.length > 0 && (
+            <div className="mt-3 space-y-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+              <p className="font-semibold">Failed Extractions ({mineruFailed.length})</p>
+              {mineruFailed.slice(0, 3).map((item) => (
+                <div
+                  key={item.partialHash}
+                  className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/70 pt-1.5 dark:border-amber-900/40"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{item.originalName || item.fileName}</p>
+                    <p className="truncate text-[11px] text-amber-800 dark:text-amber-300">
+                      {item.reason}: {item.error}
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onOpenArticle(paperResult.article.id)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                    disabled={retryingHash === item.partialHash}
+                    onClick={() => void handleRetryFailedPaper(item.partialHash)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
                   >
-                    Open Paper
+                    <RotateCcw className="h-3 w-3" />
+                    {retryingHash === item.partialHash ? 'Retrying…' : 'Retry'}
                   </button>
-                )}
-              </div>
-              {paperResult.warnings.length > 0 && (
-                <p className="rounded bg-amber-100/80 px-2 py-1 text-[11px] text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
-                  {paperResult.warnings.join(' ')}
-                </p>
-              )}
+                </div>
+              ))}
             </div>
           )}
         </section>

@@ -99,7 +99,11 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
     }
   }
 
-  writeBinaryFile(relativePath: string, bytes: Uint8Array, mtimeMs = Date.now()): void {
+  async writeBinaryFile(
+    relativePath: string,
+    bytes: Uint8Array,
+    mtimeMs = Date.now()
+  ): Promise<void> {
     const clean = normalizeRelativePath(relativePath);
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
@@ -115,6 +119,11 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
     this.streamUrlCache.delete(clean);
   }
 
+  readBinaryFile(relativePath: string): Uint8Array | null {
+    const clean = normalizeRelativePath(relativePath);
+    return this.binaryStore.get(clean) ?? null;
+  }
+
   async appendTextFile(relativePath: string, line: string): Promise<void> {
     const key = this.getKey(relativePath);
     const existing = this.readRaw(key) ?? '';
@@ -125,11 +134,22 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
   async listDir(relativePath: string): Promise<string[]> {
     const cleanDir = normalizeRelativePath(relativePath);
     const prefix = cleanDir ? `${STORAGE_PREFIX}${cleanDir}/` : STORAGE_PREFIX;
+    const binPrefix = cleanDir ? `${cleanDir}/` : '';
     const entries = new Set<string>();
 
     for (const key of this.listKeys()) {
       if (!key.startsWith(prefix)) continue;
       const remainder = key.slice(prefix.length);
+      if (!remainder) continue;
+      const firstSegment = remainder.split('/')[0];
+      if (firstSegment) {
+        entries.add(firstSegment);
+      }
+    }
+
+    for (const relPath of this.binaryStore.keys()) {
+      if (binPrefix && !relPath.startsWith(binPrefix)) continue;
+      const remainder = binPrefix ? relPath.slice(binPrefix.length) : relPath;
       if (!remainder) continue;
       const firstSegment = remainder.split('/')[0];
       if (firstSegment) {
@@ -293,7 +313,7 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
     const relativePath = `pdfs/${candidateName}`;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const mtimeMs = Date.now();
-    this.writeBinaryFile(relativePath, bytes, mtimeMs);
+    await this.writeBinaryFile(relativePath, bytes, mtimeMs);
 
     return {
       fileName: candidateName,

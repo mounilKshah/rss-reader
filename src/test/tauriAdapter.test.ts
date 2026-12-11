@@ -267,4 +267,19 @@ describe('TauriPlatformAdapter', () => {
     });
     expect(fsMocks.readFile).toHaveBeenCalledWith('/Users/tester/Downloads/paper.pdf');
   });
+
+  it('writes binary files to sync root and creates missing parent directories', async () => {
+    const adapter = new TauriPlatformAdapter('/Users/tester/Sync/rss-sync');
+    fsMocks.exists.mockResolvedValueOnce(false);
+    const bytes = new Uint8Array([37, 80, 68, 70]);
+
+    await adapter.writeBinaryFile('paper_inbox/abc.pdf.tmp', bytes);
+    expect(fsMocks.mkdir).toHaveBeenCalledWith('/Users/tester/Sync/rss-sync/paper_inbox', {
+      recursive: true,
+    });
+    expect(fsMocks.writeFile).toHaveBeenCalledWith(
+      '/Users/tester/Sync/rss-sync/paper_inbox/abc.pdf.tmp',
+      bytes
+    );
+  });
 });

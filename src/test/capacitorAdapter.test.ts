@@ -365,4 +365,19 @@ describe('CapacitorPlatformAdapter', () => {
       content: '<opml version="2.0"><body /></opml>',
     });
   });
+
+  it('writes binary files as base64 into Documents/<syncFolder>', async () => {
+    const adapter = new CapacitorPlatformAdapter();
+    const bytes = new Uint8Array([37, 80, 68, 70]); // "%PDF"
+    capFsMocks.writeFile.mockResolvedValueOnce({ uri: 'file:///...' });
+
+    await adapter.writeBinaryFile('paper_inbox/abc.pdf.tmp', bytes);
+
+    expect(capFsMocks.writeFile).toHaveBeenCalledWith({
+      path: 'rss-sync/paper_inbox/abc.pdf.tmp',
+      data: btoa('%PDF'),
+      directory: 'DOCUMENTS',
+      recursive: true,
+    });
+  });
 });

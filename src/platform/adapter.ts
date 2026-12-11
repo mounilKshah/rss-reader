@@ -39,6 +39,7 @@ export interface PlatformAdapter {
   getSyncRoot(): Promise<string>;
   readTextFile(relativePath: string): Promise<string | null>;
   writeTextFile(relativePath: string, content: string): Promise<void>;
+  writeBinaryFile(relativePath: string, bytes: Uint8Array): Promise<void>;
   appendTextFile(relativePath: string, line: string): Promise<void>;
   listDir(relativePath: string): Promise<string[]>;
   deleteFile(relativePath: string): Promise<void>;

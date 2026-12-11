@@ -35,6 +35,15 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
+  }
+  return btoa(binary);
+}
+
 export interface StoragePermissionStatus {
   granted: boolean;
   requiresAllFilesAccess: boolean;
@@ -279,6 +288,22 @@ export class CapacitorPlatformAdapter implements PlatformAdapter {
         data: content,
         directory: Directory.Documents,
         encoding: Encoding.UTF8,
+        recursive: true,
+      });
+    } catch (err) {
+      await this.wrapWriteError(relativePath, err);
+    }
+  }
+
+  async writeBinaryFile(relativePath: string, bytes: Uint8Array): Promise<void> {
+    await this.ensurePermissions();
+    const path = this.resolveRelativeToDocuments(relativePath);
+    const base64 = uint8ArrayToBase64(bytes);
+    try {
+      await Filesystem.writeFile({
+        path,
+        data: base64,
+        directory: Directory.Documents,
         recursive: true,
       });
     } catch (err) {
@@ -639,12 +664,7 @@ export class CapacitorPlatformAdapter implements PlatformAdapter {
 
     const relPath = `pdfs/${candidateName}`;
     const bytes = new Uint8Array(await file.arrayBuffer());
-    let binary = '';
-    const sliceSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += sliceSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
-    }
-    const base64 = btoa(binary);
+    const base64 = uint8ArrayToBase64(bytes);
     const writeRes = await Filesystem.writeFile({
       path: this.resolveRelativeToDocuments(relPath),
       data: base64,

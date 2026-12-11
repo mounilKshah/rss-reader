@@ -10,6 +10,7 @@ import {
   rename,
   stat,
   mkdir,
+  writeFile,
   writeTextFile,
 } from '@tauri-apps/plugin-fs';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
@@ -94,6 +95,12 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     const fullPath = await this.resolvePath(relativePath);
     await this.ensureParentDir(fullPath);
     await writeTextFile(fullPath, content);
+  }
+
+  async writeBinaryFile(relativePath: string, bytes: Uint8Array): Promise<void> {
+    const fullPath = await this.resolvePath(relativePath);
+    await this.ensureParentDir(fullPath);
+    await writeFile(fullPath, bytes);
   }
 
   async appendTextFile(relativePath: string, line: string): Promise<void> {

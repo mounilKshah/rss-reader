@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import {
-  PAPER_FEED_ID,
   type Article,
   type ArticleState,
   type ClusterFile,
@@ -15,11 +14,11 @@ import {
 import type { DeviceId, PlatformAdapter } from '../platform/adapter';
 import type { ImportSummary } from '../services/fetcher';
 import type { ParsedOpmlFeed } from '../services/opml';
-import type { PaperExtractResult } from '../services/paperExtractor';
+import type { PaperExtractionTier, QueuedPaperResult } from '../services/paperQueue';
 
-export type ImportResearchPaperResult =
+export type QueueResearchPaperResult =
   | { cancelled: true }
-  | ({ cancelled: false } & PaperExtractResult);
+  | ({ cancelled: false } & QueuedPaperResult);
 
 export const AUTO_CLUSTERING_STORAGE_KEY = 'rss_mac_auto_clustering_enabled';
 
@@ -69,10 +68,10 @@ export interface RssStoreState {
     selected: ParsedOpmlFeed[],
     adapter?: PlatformAdapter
   ) => Promise<ImportSummary>;
-  importResearchPaper: (
-    adapter?: PlatformAdapter,
-    onProgress?: (page: number, total: number) => void
-  ) => Promise<ImportResearchPaperResult>;
+  queueResearchPaper: (
+    tier?: PaperExtractionTier,
+    adapter?: PlatformAdapter
+  ) => Promise<QueueResearchPaperResult>;
   reset: () => void;
 }
 
@@ -231,7 +230,7 @@ export function foldStateEvent(
   return next;
 }
 
-export const useRssStore = create<RssStoreState>((set, get) => ({
+export const useRssStore = create<RssStoreState>((set) => ({
   deviceId: null,
   syncRoot: '',
   feeds: [],
@@ -420,19 +419,10 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
     ]);
     return importSelectedFeeds(adapter ?? getPlatformAdapter(), selected);
   },
-  importResearchPaper: async (adapterArg, onProgress) => {
-    const [
-      { getPlatformAdapter },
-      { computePartialSha256FromBytes },
-      { parseResearchPaperPdf },
-      { appendStateEvent },
-      { isMacClusteringSupported, runMacClustering },
-    ] = await Promise.all([
+  queueResearchPaper: async (tier = 'flash', adapterArg) => {
+    const [{ getPlatformAdapter }, { queueResearchPaperBytes }] = await Promise.all([
       import('../platform'),
-      import('../utils/hash'),
-      import('../services/paperExtractor'),
-      import('../services/stateManager'),
-      import('../services/clusterManager'),
+      import('../services/paperQueue'),
     ]);
 
     const adapter = adapterArg ?? getPlatformAdapter();
@@ -441,45 +431,13 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
       return { cancelled: true };
     }
 
-    const partialHash = await computePartialSha256FromBytes(picked.bytes);
-    const result = await parseResearchPaperPdf(
+    const queued = await queueResearchPaperBytes(
+      adapter,
       picked.bytes,
       picked.name || 'paper.pdf',
-      partialHash,
-      onProgress
+      tier
     );
-
-    if (!result.ok) {
-      return { cancelled: false, ...result };
-    }
-
-    const { article } = result;
-    await adapter.writeTextFile(`articles/${article.id}.json`, JSON.stringify(article));
-
-    const current = get();
-    if (current.articles.some((a) => a.id === article.id)) {
-      current.setArticles([
-        ...current.articles.filter((a) => a.id !== article.id),
-        article,
-      ]);
-    } else {
-      current.upsertArticles([article]);
-    }
-
-    await appendStateEvent(adapter, {
-      itemId: article.id,
-      articleId: article.id,
-      itemType: 'article',
-      feedId: PAPER_FEED_ID,
-      isDeleted: false,
-      ts: Date.now(),
-    });
-
-    if (isMacClusteringSupported(adapter) && get().autoClusteringEnabled) {
-      void runMacClustering(adapter).catch(() => {});
-    }
-
-    return { cancelled: false, ...result };
+    return { cancelled: false, ...queued };
   },
   reset: () =>
     set({
