@@ -1,0 +1,7 @@
+mineru>=4.0,<5
+fastapi>=0.115.0
+uvicorn>=0.32.0
+watchdog>=5.0.0
+markdown>=3.7
+nh3>=0.2.18
+pypdf>=5.0.0

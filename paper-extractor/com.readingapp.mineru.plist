@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.readingapp.mineru</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__EXTRACTOR_DIR__/.venv/bin/python</string>
+    <string>__EXTRACTOR_DIR__/server.py</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__EXTRACTOR_DIR__</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>Nice</key>
+  <integer>10</integer>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SYNC_ROOT</key>
+    <string>__SYNC_ROOT__</string>
+    <key>PATH</key>
+    <string>__EXTRACTOR_DIR__/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__EXTRACTOR_DIR__/logs/stdout.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__EXTRACTOR_DIR__/logs/stderr.log</string>
+</dict>
+</plist>
