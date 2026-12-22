@@ -9,6 +9,11 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:pipeline": "node scripts/test-pipeline.mjs",
+    "build:local": "node scripts/build-local.mjs",
+    "build:local:android": "node scripts/build-local.mjs --android-only",
+    "build:local:macos": "node scripts/build-local.mjs --macos-only",
+    "sync:builds": "node scripts/sync-releases-to-local.mjs",
     "tauri": "tauri",
     "cap:sync": "npm run build && cap sync"
   },
