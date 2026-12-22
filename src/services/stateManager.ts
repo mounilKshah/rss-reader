@@ -6,6 +6,11 @@ import {
   useRssStore,
 } from '../store/useRssStore';
 import type { Article, ArticleState, ClusterFile, Feed, ItemType, StateEvent } from '../types/rss';
+import {
+  pruneExpiredBuilds,
+  resetBuildMaintenanceStateForTests,
+  type BuildPruneResult,
+} from './appUpdater';
 import { indexPdfFiles } from './pdfIndexer';
 import {
   loadSessionsFromDisk,
@@ -65,6 +70,7 @@ export interface SyncMaintenanceResult {
   compaction: CompactionResult;
   pruning: PruneResult;
   trashPurge: PurgeTrashResult;
+  buildPurge: BuildPruneResult;
   conflicts: string[];
 }
 
@@ -100,6 +106,7 @@ export function resetMaintenanceStateForTests(): void {
   deviceWriteQueues.clear();
   deviceLogLineCounts.clear();
   resetSessionManagerStateForTests();
+  resetBuildMaintenanceStateForTests();
 }
 
 function enqueueDeviceStateWrite<T>(deviceId: DeviceId, task: () => Promise<T>): Promise<T> {
@@ -639,6 +646,7 @@ export async function runSyncMaintenance(
   const compaction = await compactDeviceStateLog(adapter, { now });
   const pruning = await pruneExpiredArticles(adapter, { now });
   const trashPurge = await purgeExpiredTrash(adapter, { now });
+  const buildPurge = await pruneExpiredBuilds(adapter, { now });
   const conflicts = await detectSyncConflicts(adapter);
 
   return {
@@ -646,6 +654,7 @@ export async function runSyncMaintenance(
     compaction,
     pruning,
     trashPurge,
+    buildPurge,
     conflicts,
   };
 }
