@@ -192,16 +192,19 @@ export async function saveEmbeddingsCache(
   await adapter.writeLocalAppDataFile(EMBEDDINGS_CACHE_FILE, JSON.stringify(payload));
 }
 
+export interface RunMacClusteringOptions {
+  now?: number;
+  threshold?: number;
+  manual?: boolean;
+  forceReembed?: boolean;
+  articles?: readonly Article[];
+  states?: Record<string, ReadingState>;
+  workerExecutor?: ClusterWorkerExecutor;
+}
+
 async function executeMacClustering(
   adapter: PlatformAdapter,
-  options: {
-    now?: number;
-    threshold?: number;
-    manual?: boolean;
-    articles?: readonly Article[];
-    states?: Record<string, ReadingState>;
-    workerExecutor?: ClusterWorkerExecutor;
-  } = {},
+  options: RunMacClusteringOptions = {},
   queuedGeneration = cancelGeneration
 ): Promise<RunClusteringResult> {
   if (!isMacClusteringSupported(adapter)) {
@@ -245,6 +248,9 @@ async function executeMacClustering(
 
   if (eligible.length < 2) {
     const emptyClusters: ClusterFile = { updatedAt: now, clusters: [] };
+    if (options.forceReembed) {
+      await saveEmbeddingsCache(adapter, {}, now);
+    }
     await adapter.writeTextFile(CLUSTERS_FILE, JSON.stringify(emptyClusters, null, 2));
     useRssStore.getState().setClusters(emptyClusters);
     return {
@@ -256,7 +262,7 @@ async function executeMacClustering(
     };
   }
 
-  const existingVectors = await loadEmbeddingsCache(adapter);
+  const existingVectors = options.forceReembed ? {} : await loadEmbeddingsCache(adapter);
   if (queuedGeneration !== cancelGeneration) {
     return {
       skipped: true,
@@ -357,14 +363,7 @@ async function executeMacClustering(
  */
 export function runMacClustering(
   adapter: PlatformAdapter,
-  options: {
-    now?: number;
-    threshold?: number;
-    manual?: boolean;
-    articles?: readonly Article[];
-    states?: Record<string, ReadingState>;
-    workerExecutor?: ClusterWorkerExecutor;
-  } = {}
+  options: RunMacClusteringOptions = {}
 ): Promise<RunClusteringResult> {
   const queuedGeneration = cancelGeneration;
   const next = clusterQueue
@@ -375,6 +374,70 @@ export function runMacClustering(
     () => undefined
   );
   return next;
+}
+
+/**
+ * Stops any running clustering job, clears synced `clusters.json` and store clusters,
+ * and optionally clears the local macOS `embeddings.json` cache.
+ */
+export function deleteAllClusters(
+  adapter: PlatformAdapter,
+  options: { clearEmbeddings?: boolean; now?: number } = {}
+): Promise<ClusterFile> {
+  stopMacClustering();
+  const clearGen = cancelGeneration;
+  const now = options.now ?? Date.now();
+  const shouldClearEmbeddings = options.clearEmbeddings ?? true;
+
+  const next = clusterQueue
+    .catch(() => undefined)
+    .then(async () => {
+      const emptyClusters: ClusterFile = { updatedAt: now, clusters: [] };
+      if (clearGen !== cancelGeneration) {
+        return emptyClusters;
+      }
+      await adapter.writeTextFile(CLUSTERS_FILE, JSON.stringify(emptyClusters, null, 2));
+      useRssStore.getState().setClusters(emptyClusters);
+      if (shouldClearEmbeddings && isMacClusteringSupported(adapter)) {
+        await saveEmbeddingsCache(adapter, {}, now);
+      }
+      return emptyClusters;
+    });
+
+  clusterQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+/**
+ * Deletes all existing clusters (and by default clears cached embeddings) and immediately
+ * runs a fresh macOS clustering pass.
+ */
+export async function redoMacClustering(
+  adapter: PlatformAdapter,
+  options: Omit<RunMacClusteringOptions, 'manual'> = {}
+): Promise<RunClusteringResult> {
+  if (!isMacClusteringSupported(adapter)) {
+    return {
+      skipped: true,
+      reason: 'not_mac_desktop',
+      embeddedNewCount: 0,
+      eligibleCount: 0,
+      clusterFile: null,
+    };
+  }
+
+  const now = options.now ?? Date.now();
+  const forceReembed = options.forceReembed ?? true;
+  await deleteAllClusters(adapter, { clearEmbeddings: forceReembed, now });
+  return runMacClustering(adapter, {
+    ...options,
+    now,
+    manual: true,
+    forceReembed,
+  });
 }
 
 /**

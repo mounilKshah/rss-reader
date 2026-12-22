@@ -2,7 +2,10 @@ import type { Article, Cluster, ClusterFile, ReadingState } from '../types/rss';
 
 export const CLUSTER_MODEL_ID = 'Xenova/bge-base-en-v1.5';
 export const CLUSTER_POOLING = 'cls' as const;
-export const CLUSTER_DISTANCE_THRESHOLD = 0.5;
+export const CLUSTER_EMBEDDING_VERSION = 2;
+export const CLUSTER_DISTANCE_THRESHOLD = 0.42;
+export const CLUSTER_MAX_PAIRWISE_DISTANCE_DELTA = 0.14;
+export const CLUSTER_MAX_SIZE = 12;
 export const CLUSTER_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 export const CLUSTER_MAX_ARTICLES = 300;
 export const CLUSTER_FALLBACK_MIN_ARTICLES = 50;
@@ -49,24 +52,31 @@ function stripHtmlForClustering(html: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\b(?:continue reading|read more)\b(?:\s*\.\.\.|…)?/gi, ' ')
+    .replace(/\bthe post\b[\s\S]*?\bappeared first on\b[^.]*\./gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * Builds the text passed to the embedding model: title plus summary (falling back to stripped
- * article body when summary is sparse), capped at CLUSTER_INPUT_MAX_CHARS.
+ * Builds the text passed to the embedding model: title plus cleaned summary (falling back to
+ * stripped article body when summary is sparse), avoiding title duplication and capped at
+ * CLUSTER_INPUT_MAX_CHARS.
  */
 export function buildClusteringInputText(
   article: Pick<Article, 'title' | 'summary'> & { contentHtml?: string }
 ): string {
-  const title = (article.title ?? '').trim();
-  let body = (article.summary ?? '').trim();
-  if (body.length < 120 && article.contentHtml) {
+  const title = stripHtmlForClustering(article.title ?? '');
+  let body = stripHtmlForClustering(article.summary ?? '');
+  if (body.length < 350 && article.contentHtml) {
     const plainBody = stripHtmlForClustering(article.contentHtml);
     if (plainBody.length > body.length) {
       body = plainBody;
     }
+  }
+  if (title && body.toLowerCase().startsWith(title.toLowerCase())) {
+    body = body.slice(title.length).replace(/^[\s:–—-]+/, '').trim();
   }
   const combined = body ? `${title}\n${body}`.trim() : title;
   return combined.slice(0, CLUSTER_INPUT_MAX_CHARS);
@@ -102,8 +112,9 @@ export function dotProduct(a: readonly number[], b: readonly number[]): number {
 }
 
 /**
- * Applies dampened batch mean-centering to mitigate embedding anisotropy in dense models.
- * Skipped for small batches (N < CLUSTER_CENTERING_MIN_N) to preserve exact small-set geometry.
+ * Applies adaptive batch mean-centering to mitigate embedding anisotropy in dense models.
+ * Skipped for small batches (N < CLUSTER_CENTERING_MIN_N) to preserve exact small-set geometry,
+ * and softened when nearly all vectors already point in one narrow direction.
  */
 export function centerEmbeddings(vectors: readonly number[][]): number[][] {
   const n = vectors.length;
@@ -112,7 +123,6 @@ export function centerEmbeddings(vectors: readonly number[][]): number[][] {
   }
 
   const dims = vectors[0].length;
-  const alpha = 0.85;
   const mean = new Array<number>(dims).fill(0);
 
   for (const vec of vectors) {
@@ -120,9 +130,14 @@ export function centerEmbeddings(vectors: readonly number[][]): number[][] {
       mean[d] += vec[d] ?? 0;
     }
   }
+  let meanNormSq = 0;
   for (let d = 0; d < dims; d++) {
     mean[d] /= n;
+    meanNormSq += mean[d] * mean[d];
   }
+  const meanNorm = Math.sqrt(meanNormSq);
+  const alpha =
+    meanNorm > 0.94 ? Math.max(0.5, 0.9 - (meanNorm - 0.94) * 5) : 0.9;
 
   return vectors.map((vec) => {
     const shifted = new Array<number>(dims);
@@ -255,6 +270,16 @@ function pickDisplaySurface(surfaceCounts: Map<string, number>, fallbackKey: str
   return best;
 }
 
+function normalizePartKey(part: string): string {
+  if (part.length > 4 && part.endsWith('ies')) {
+    return `${part.slice(0, -3)}y`;
+  }
+  if (part.length > 3 && part.endsWith('s') && !part.endsWith('ss')) {
+    return part.slice(0, -1);
+  }
+  return part;
+}
+
 function collectArticleTermStats(
   articles: readonly Article[]
 ): Map<string, TermStat> {
@@ -288,32 +313,52 @@ function collectArticleTermStats(
   };
 
   for (const article of articles) {
-    const sources: Array<{ text: string; weight: number; isTitle: boolean }> = [
-      { text: article.title ?? '', weight: 3, isTitle: true },
-      { text: article.summary ?? '', weight: 1, isTitle: false },
+    const cleanTitle = stripHtmlForClustering(article.title ?? '');
+    let cleanSummary = stripHtmlForClustering(article.summary ?? '');
+    if (cleanSummary.length < 100 && article.contentHtml) {
+      const plainBody = stripHtmlForClustering(article.contentHtml).slice(0, 600);
+      if (plainBody.length > cleanSummary.length) {
+        cleanSummary = plainBody;
+      }
+    }
+
+    const sources: Array<{ text: string; weight: number; isTitle: boolean; maxPerArticle: number }> = [
+      { text: cleanTitle, weight: 3, isTitle: true, maxPerArticle: 6 },
+      { text: cleanSummary, weight: 1, isTitle: false, maxPerArticle: 2.5 },
     ];
 
     for (const src of sources) {
+      const perArticleAdded = new Map<string, number>();
       for (const segment of splitIntoPhrasalSegments(src.text)) {
         const tokens = tokenizeSegment(segment);
         for (let i = 0; i < tokens.length; i++) {
           const tok = tokens[i];
-          recordTerm(tok.key, tok.surface, article.id, src.weight, src.isTitle, false, [tok.key]);
+          const prevWeight = perArticleAdded.get(tok.key) ?? 0;
+          if (prevWeight < src.maxPerArticle) {
+            const delta = Math.min(src.weight, src.maxPerArticle - prevWeight);
+            perArticleAdded.set(tok.key, prevWeight + delta);
+            recordTerm(tok.key, tok.surface, article.id, delta, src.isTitle, false, [tok.key]);
+          }
 
           if (i + 1 < tokens.length) {
             const nextTok = tokens[i + 1];
             if (tok.key !== nextTok.key) {
               const bigramKey = `${tok.key} ${nextTok.key}`;
               const bigramSurface = `${tok.surface} ${nextTok.surface}`;
-              recordTerm(
-                bigramKey,
-                bigramSurface,
-                article.id,
-                src.weight,
-                src.isTitle,
-                true,
-                [tok.key, nextTok.key]
-              );
+              const prevBigramWeight = perArticleAdded.get(bigramKey) ?? 0;
+              if (prevBigramWeight < src.maxPerArticle) {
+                const delta = Math.min(src.weight, src.maxPerArticle - prevBigramWeight);
+                perArticleAdded.set(bigramKey, prevBigramWeight + delta);
+                recordTerm(
+                  bigramKey,
+                  bigramSurface,
+                  article.id,
+                  delta,
+                  src.isTitle,
+                  true,
+                  [tok.key, nextTok.key]
+                );
+              }
             }
           }
         }
@@ -372,8 +417,9 @@ function scoreGroupTopicMetadata(
     const idf = Math.log(1 + totalClasses / df);
     const coverage = articleHits / Math.max(1, groupSize);
     const coverageBoost = Math.pow(0.25 + 0.75 * coverage, 1.5);
+    const sharedBoost = groupSize >= 2 && articleHits >= 2 ? 2.2 : 1.0;
     const bigramBoost = entry.isBigram ? 1.35 : 1.0;
-    const score = entry.tf * idf * coverageBoost * bigramBoost;
+    const score = entry.tf * idf * coverageBoost * sharedBoost * bigramBoost;
 
     candidates.push({
       key,
@@ -385,7 +431,11 @@ function scoreGroupTopicMetadata(
     });
   }
 
-  candidates.sort((a, b) => {
+  const sharedCandidates =
+    groupSize >= 2 ? candidates.filter((c) => c.articleHits >= 2) : [];
+  const pool = sharedCandidates.length > 0 ? sharedCandidates : candidates;
+
+  pool.sort((a, b) => {
     if (Math.abs(b.score - a.score) > 1e-9) return b.score - a.score;
     if (b.articleHits !== a.articleHits) return b.articleHits - a.articleHits;
     return a.display.localeCompare(b.display);
@@ -394,12 +444,13 @@ function scoreGroupTopicMetadata(
   const chosen: ScoredCandidate[] = [];
   const usedParts = new Set<string>();
 
-  for (const candidate of candidates) {
+  for (const candidate of pool) {
     if (chosen.length >= 4) break;
-    const overlaps = candidate.parts.some((p) => usedParts.has(p));
+    const normalizedParts = candidate.parts.map(normalizePartKey);
+    const overlaps = normalizedParts.some((p) => usedParts.has(p));
     if (overlaps) continue;
     chosen.push(candidate);
-    for (const p of candidate.parts) {
+    for (const p of normalizedParts) {
       usedParts.add(p);
     }
   }
@@ -527,9 +578,81 @@ interface ActiveCluster {
 }
 
 /**
- * Performs mean-centered UPGMA (Average Linkage) Agglomerative Hierarchical Clustering over
- * unit-L2-normalized embeddings, stopping when minimum pairwise average cosine distance > threshold.
- * Assigns concise c-TF-IDF topic labels suitable for FilterBar filtering (falling back to medoid title).
+ * Computes L2-normalized IDF-weighted lexical vectors per article so shared domain terminology
+ * can gently reinforce borderline semantic matches without penalizing synonyms.
+ */
+function buildLexicalVectors(articles: readonly Article[]): Array<Map<string, number>> {
+  const n = articles.length;
+  const perArticleStats = articles.map((article) => collectArticleTermStats([article]));
+  const df = new Map<string, number>();
+
+  for (const stats of perArticleStats) {
+    for (const key of stats.keys()) {
+      df.set(key, (df.get(key) ?? 0) + 1);
+    }
+  }
+
+  return perArticleStats.map((stats) => {
+    const vec = new Map<string, number>();
+    let normSq = 0;
+    for (const [key, entry] of stats.entries()) {
+      const docFreq = df.get(key) ?? 1;
+      if (docFreq >= n && n >= 4) continue;
+      const idf = Math.log(1 + n / docFreq);
+      const val = entry.tf * idf * (entry.isBigram ? 1.25 : 1.0);
+      if (val > 0) {
+        vec.set(key, val);
+        normSq += val * val;
+      }
+    }
+    if (normSq > 0) {
+      const invNorm = 1 / Math.sqrt(normSq);
+      for (const [key, val] of vec.entries()) {
+        vec.set(key, val * invNorm);
+      }
+    }
+    return vec;
+  });
+}
+
+function sparseCosineSimilarity(a: Map<string, number>, b: Map<string, number>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+  let sum = 0;
+  for (const [key, val] of smaller.entries()) {
+    const other = larger.get(key);
+    if (other !== undefined) {
+      sum += val * other;
+    }
+  }
+  return Math.max(0, Math.min(1, sum));
+}
+
+function computeNormalizedCentroid(
+  memberIndices: readonly number[],
+  items: ReadonlyArray<{ vec: number[] }>,
+  excludeIdx = -1
+): number[] {
+  const dims = items[0].vec.length;
+  const sum = new Array<number>(dims).fill(0);
+  let count = 0;
+  for (const idx of memberIndices) {
+    if (idx === excludeIdx) continue;
+    const v = items[idx].vec;
+    for (let d = 0; d < dims; d++) {
+      sum[d] += v[d];
+    }
+    count++;
+  }
+  if (count === 0) return sum;
+  return normalizeL2(sum);
+}
+
+/**
+ * Performs mean-centered, coherence-constrained UPGMA Agglomerative Hierarchical Clustering
+ * with bounded pairwise diameter, centroid reassignment, and outlier pruning over
+ * unit-L2-normalized embeddings. Assigns concise c-TF-IDF topic labels and orders cluster
+ * members by relevance to the cluster.
  */
 export function clusterArticlesUpgma(
   articles: readonly Article[],
@@ -537,6 +660,8 @@ export function clusterArticlesUpgma(
   options: { threshold?: number; now?: number } = {}
 ): ClusterFile {
   const threshold = options.threshold ?? CLUSTER_DISTANCE_THRESHOLD;
+  const maxPairwiseDist = Math.min(0.65, threshold + CLUSTER_MAX_PAIRWISE_DISTANCE_DELTA);
+  const minCentroidSim = Math.max(0.45, 1 - threshold);
   const now = options.now ?? Date.now();
 
   const rawItems: Array<{ article: Article; vec: number[] }> = [];
@@ -559,19 +684,29 @@ export function clusterArticlesUpgma(
     article: item.article,
     vec: centeredVecs[idx],
   }));
+  const lexicalVecs = buildLexicalVectors(items.map((item) => item.article));
 
-  // Precompute pairwise cosine similarity and distance matrices
+  // Precompute pairwise similarity, average distance, and max pairwise distance matrices
   const simMatrix: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(1));
   const distMatrix: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const maxDistMatrix: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      const sim = Math.max(-1, Math.min(1, dotProduct(items[i].vec, items[j].vec)));
-      const dist = Math.max(0, 1 - sim);
-      simMatrix[i][j] = sim;
-      simMatrix[j][i] = sim;
+      const semanticSim = Math.max(-1, Math.min(1, dotProduct(items[i].vec, items[j].vec)));
+      const lexSim =
+        semanticSim >= 0.42 ? sparseCosineSimilarity(lexicalVecs[i], lexicalVecs[j]) : 0;
+      const blendedSim = Math.min(
+        1,
+        semanticSim + 0.08 * lexSim * Math.min(1, Math.max(0, semanticSim) / 0.55)
+      );
+      const dist = Math.max(0, 1 - blendedSim);
+      simMatrix[i][j] = blendedSim;
+      simMatrix[j][i] = blendedSim;
       distMatrix[i][j] = dist;
       distMatrix[j][i] = dist;
+      maxDistMatrix[i][j] = dist;
+      maxDistMatrix[j][i] = dist;
     }
   }
 
@@ -590,16 +725,26 @@ export function clusterArticlesUpgma(
       if (!alive[i]) continue;
       for (let j = i + 1; j < n; j++) {
         if (!alive[j]) continue;
-        const d = distMatrix[i][j];
-        if (d < bestDist - 1e-12) {
-          bestDist = d;
+        const avgDist = distMatrix[i][j];
+        const maxDist = maxDistMatrix[i][j];
+        const mergedSize = active[i].size + active[j].size;
+        const effectiveThreshold =
+          mergedSize > CLUSTER_MAX_SIZE ? threshold * 0.72 : threshold;
+        const effectiveMaxDist =
+          mergedSize > CLUSTER_MAX_SIZE ? maxPairwiseDist * 0.8 : maxPairwiseDist;
+
+        if (avgDist > effectiveThreshold + 1e-12 || maxDist > effectiveMaxDist + 1e-12) {
+          continue;
+        }
+        if (avgDist < bestDist - 1e-12) {
+          bestDist = avgDist;
           bestI = i;
           bestJ = j;
         }
       }
     }
 
-    if (bestI === -1 || bestJ === -1 || bestDist > threshold) {
+    if (bestI === -1 || bestJ === -1) {
       break;
     }
 
@@ -607,12 +752,15 @@ export function clusterArticlesUpgma(
     const sizeB = active[bestJ].size;
     const mergedSize = sizeA + sizeB;
 
-    // Exact Lance-Williams UPGMA distance update
+    // Exact Lance-Williams UPGMA average distance + complete-linkage max diameter update
     for (let k = 0; k < n; k++) {
       if (!alive[k] || k === bestI || k === bestJ) continue;
-      const newDist = (sizeA * distMatrix[bestI][k] + sizeB * distMatrix[bestJ][k]) / mergedSize;
-      distMatrix[bestI][k] = newDist;
-      distMatrix[k][bestI] = newDist;
+      const newAvgDist = (sizeA * distMatrix[bestI][k] + sizeB * distMatrix[bestJ][k]) / mergedSize;
+      const newMaxDist = Math.max(maxDistMatrix[bestI][k], maxDistMatrix[bestJ][k]);
+      distMatrix[bestI][k] = newAvgDist;
+      distMatrix[k][bestI] = newAvgDist;
+      maxDistMatrix[bestI][k] = newMaxDist;
+      maxDistMatrix[k][bestI] = newMaxDist;
     }
 
     active[bestI] = {
@@ -621,6 +769,118 @@ export function clusterArticlesUpgma(
     };
     alive[bestJ] = false;
   }
+
+  // Extract initial clusters (size >= 2)
+  let refinedClusters: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    if (alive[i] && active[i].indices.length >= 2) {
+      refinedClusters.push([...active[i].indices]);
+    }
+  }
+
+  // Pass 1: Centroid-based reassignment to fix greedy hierarchical merge boundaries
+  for (let pass = 0; pass < 3 && refinedClusters.length > 1; pass++) {
+    let movedAny = false;
+    const centroids = refinedClusters.map((members) =>
+      computeNormalizedCentroid(members, items)
+    );
+
+    for (let cIdx = 0; cIdx < refinedClusters.length; cIdx++) {
+      const members = refinedClusters[cIdx];
+      if (members.length < 2) continue;
+
+      for (const memberIdx of [...members]) {
+        if (refinedClusters[cIdx].length < 2) break;
+        const ownCentroid = computeNormalizedCentroid(refinedClusters[cIdx], items, memberIdx);
+        const ownSim = dotProduct(items[memberIdx].vec, ownCentroid);
+
+        let bestTargetCluster = -1;
+        let bestTargetSim = ownSim + 0.03;
+
+        for (let targetIdx = 0; targetIdx < refinedClusters.length; targetIdx++) {
+          if (targetIdx === cIdx) continue;
+          const targetMembers = refinedClusters[targetIdx];
+          if (targetMembers.length < 2) continue;
+
+          const candSim = dotProduct(items[memberIdx].vec, centroids[targetIdx]);
+          if (candSim <= bestTargetSim) continue;
+
+          let sumDist = 0;
+          let maxDist = 0;
+          for (const otherIdx of targetMembers) {
+            const d = 1 - simMatrix[memberIdx][otherIdx];
+            sumDist += d;
+            if (d > maxDist) maxDist = d;
+          }
+          const avgDist = sumDist / targetMembers.length;
+          if (avgDist <= threshold + 1e-9 && maxDist <= maxPairwiseDist + 1e-9) {
+            bestTargetSim = candSim;
+            bestTargetCluster = targetIdx;
+          }
+        }
+
+        if (bestTargetCluster !== -1) {
+          refinedClusters[cIdx] = refinedClusters[cIdx].filter((idx) => idx !== memberIdx);
+          refinedClusters[bestTargetCluster].push(memberIdx);
+          centroids[cIdx] = computeNormalizedCentroid(refinedClusters[cIdx], items);
+          centroids[bestTargetCluster] = computeNormalizedCentroid(
+            refinedClusters[bestTargetCluster],
+            items
+          );
+          movedAny = true;
+        }
+      }
+    }
+
+    refinedClusters = refinedClusters.filter((members) => members.length >= 2);
+    if (!movedAny) break;
+  }
+
+  // Pass 2: Iterative outlier pruning to guarantee both centroid & mutual peer coherence
+  refinedClusters = refinedClusters
+    .map((members) => {
+      const current = [...members];
+      while (current.length >= 2) {
+        let worstPos = -1;
+        let worstCentroidSim = Infinity;
+        let worstAvgPeerSim = Infinity;
+
+        for (let pos = 0; pos < current.length; pos++) {
+          const idx = current[pos];
+          let sumPeerSim = 0;
+          let minPeerSim = Infinity;
+          for (const otherIdx of current) {
+            if (otherIdx === idx) continue;
+            const s = simMatrix[idx][otherIdx];
+            sumPeerSim += s;
+            if (s < minPeerSim) minPeerSim = s;
+          }
+          const avgPeerSim = sumPeerSim / (current.length - 1);
+          const looCentroid = computeNormalizedCentroid(current, items, idx);
+          const centroidSim = dotProduct(items[idx].vec, looCentroid);
+
+          const failsAvg = 1 - avgPeerSim > threshold + 1e-9;
+          const failsMinPeer = 1 - minPeerSim > maxPairwiseDist + 1e-9;
+          const failsCentroid = centroidSim < minCentroidSim - 1e-9;
+
+          if (failsAvg || failsMinPeer || failsCentroid) {
+            if (
+              centroidSim < worstCentroidSim - 1e-12 ||
+              (Math.abs(centroidSim - worstCentroidSim) <= 1e-12 && avgPeerSim < worstAvgPeerSim)
+            ) {
+              worstCentroidSim = centroidSim;
+              worstAvgPeerSim = avgPeerSim;
+              worstPos = pos;
+            }
+          }
+        }
+
+        if (worstPos === -1) break;
+        current.splice(worstPos, 1);
+      }
+      return current;
+    })
+    .filter((members) => members.length >= 2);
 
   interface PendingCluster {
     medoidArticle: Article;
@@ -631,15 +891,15 @@ export function clusterArticlesUpgma(
   const pendingClusters: PendingCluster[] = [];
   const clusteredIndices = new Set<number>();
 
-  for (let i = 0; i < n; i++) {
-    if (!alive[i] || active[i].indices.length < 2) continue;
-
-    const memberIndices = active[i].indices;
+  for (const memberIndices of refinedClusters) {
     const k = memberIndices.length;
+    const clusterCentroid = computeNormalizedCentroid(memberIndices, items);
 
-    // Select medoid: highest average cosine similarity to other cluster members
+    // Select medoid: highest average similarity to other cluster members
     let medoidIdx = memberIndices[0];
     let bestAvgSim = -Infinity;
+    const avgPeerSimByIdx = new Map<number, number>();
+    const relevanceByIdx = new Map<number, number>();
 
     for (const candidateIdx of memberIndices) {
       let sumSim = 0;
@@ -648,6 +908,10 @@ export function clusterArticlesUpgma(
         sumSim += simMatrix[candidateIdx][otherIdx];
       }
       const avgSim = sumSim / (k - 1);
+      avgPeerSimByIdx.set(candidateIdx, avgSim);
+      const centroidSim = dotProduct(items[candidateIdx].vec, clusterCentroid);
+      relevanceByIdx.set(candidateIdx, 0.6 * centroidSim + 0.4 * avgSim);
+
       const candidateArt = items[candidateIdx].article;
       const medoidArt = items[medoidIdx].article;
 
@@ -663,7 +927,13 @@ export function clusterArticlesUpgma(
       }
     }
 
+    // Order members by relevance to the cluster (centroid + peer coherence), then recency
     const sortedMembers = [...memberIndices].sort((aIdx, bIdx) => {
+      const relA = relevanceByIdx.get(aIdx) ?? 0;
+      const relB = relevanceByIdx.get(bIdx) ?? 0;
+      if (Math.abs(relB - relA) > 1e-6) {
+        return relB - relA;
+      }
       const diff = items[bIdx].article.publishedAt - items[aIdx].article.publishedAt;
       return diff !== 0 ? diff : items[aIdx].article.id.localeCompare(items[bIdx].article.id);
     });

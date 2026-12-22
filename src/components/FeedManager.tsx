@@ -36,7 +36,9 @@ import {
 } from '../platform/verifyAdapter';
 import { MANUAL_FEED_ID, saveArticleUrl } from '../services/articleSaver';
 import {
+  deleteAllClusters,
   isMacClusteringSupported,
+  redoMacClustering,
   runMacClustering,
   setAutoClusteringEnabled,
   stopMacClustering,
@@ -168,6 +170,7 @@ export function FeedManager({
   const [maintenanceStatus, setMaintenanceStatus] = useState<string | null>(null);
   const [runningMaintenance, setRunningMaintenance] = useState(false);
   const [clusterStatus, setClusterStatus] = useState<string | null>(null);
+  const [deletingClusters, setDeletingClusters] = useState(false);
   const [confirmClearAllLibrary, setConfirmClearAllLibrary] = useState(false);
   const [resetReadingHistoryOnClear, setResetReadingHistoryOnClear] = useState(false);
   const [clearingAllLibrary, setClearingAllLibrary] = useState(false);
@@ -645,6 +648,46 @@ export function FeedManager({
   const handleStopClustering = () => {
     const stopped = stopMacClustering();
     setClusterStatus(stopped ? 'Stopped clustering.' : 'No clustering job is currently running.');
+  };
+
+  const handleRedoClustering = async () => {
+    setClusterStatus(null);
+    try {
+      const adapter = getPlatformAdapter();
+      const result = await redoMacClustering(adapter);
+      if (result.skipped) {
+        setClusterStatus(
+          result.reason === 'cancelled'
+            ? 'Clustering stopped.'
+            : `Clustering skipped (${result.reason ?? 'unavailable'}).`
+        );
+      } else if (result.reason === 'no_eligible_articles') {
+        setClusterStatus(
+          `Cleared existing clusters. Need at least 2 unread, unarchived articles to build topic clusters (found ${result.eligibleCount} eligible).`
+        );
+      } else {
+        const count = result.clusterFile?.clusters.length ?? 0;
+        setClusterStatus(
+          `Rebuilt ${count} topic ${count === 1 ? 'cluster' : 'clusters'} across ${result.eligibleCount} eligible articles (${result.embeddedNewCount} embedded).`
+        );
+      }
+    } catch (err) {
+      setClusterStatus(err instanceof Error ? err.message : 'Clustering failed');
+    }
+  };
+
+  const handleDeleteAllClusters = async () => {
+    setClusterStatus(null);
+    setDeletingClusters(true);
+    try {
+      const adapter = getPlatformAdapter();
+      await deleteAllClusters(adapter);
+      setClusterStatus('Deleted all existing topic clusters.');
+    } catch (err) {
+      setClusterStatus(err instanceof Error ? err.message : 'Failed to delete clusters');
+    } finally {
+      setDeletingClusters(false);
+    }
   };
 
   const handleToggleAutoClustering = () => {
@@ -1501,12 +1544,21 @@ export function FeedManager({
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={isClusteringRunning}
+              disabled={isClusteringRunning || deletingClusters}
               onClick={() => void handleStartClustering()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:opacity-40"
             >
               <Play className="h-3.5 w-3.5" />
               Start Clustering
+            </button>
+            <button
+              type="button"
+              disabled={isClusteringRunning || deletingClusters}
+              onClick={() => void handleRedoClustering()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Redo Clustering
             </button>
             <button
               type="button"
@@ -1516,6 +1568,19 @@ export function FeedManager({
             >
               <Square className="h-3.5 w-3.5" />
               Stop Clustering
+            </button>
+            <button
+              type="button"
+              disabled={
+                isClusteringRunning ||
+                deletingClusters ||
+                (clusters?.clusters.length ?? 0) === 0
+              }
+              onClick={() => void handleDeleteAllClusters()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:opacity-40 dark:border-rose-900/70 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete All Clusters
             </button>
           </div>
 

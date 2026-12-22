@@ -12,6 +12,7 @@ import {
   List,
   Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
   Rss,
   Square,
@@ -47,7 +48,9 @@ interface ArticleListProps {
   canControlClustering?: boolean;
   isClusteringRunning?: boolean;
   onStartClustering?: () => Promise<void> | void;
+  onRedoClustering?: () => Promise<void> | void;
   onStopClustering?: () => void;
+  onDeleteAllClusters?: () => Promise<void> | void;
   inboxMode: 'chronological' | 'clustered';
   onChangeInboxMode: (mode: 'chronological' | 'clustered') => void;
   filter?: ViewFilter;
@@ -478,7 +481,9 @@ export function ArticleList({
   canControlClustering = false,
   isClusteringRunning = false,
   onStartClustering,
+  onRedoClustering,
   onStopClustering,
+  onDeleteAllClusters,
   inboxMode,
   onChangeInboxMode,
   filter,
@@ -754,7 +759,7 @@ export function ArticleList({
 
       {view === 'inbox' && inboxMode === 'clustered' ? (
         <div className="space-y-5">
-          {canControlClustering && (isClusteringRunning || availableClusters.length === 0) && (
+          {canControlClustering && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 {isClusteringRunning ? (
@@ -762,12 +767,18 @@ export function ArticleList({
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-600 dark:text-amber-400" />
                     Clustering articles in background…
                   </>
-                ) : (
+                ) : availableClusters.length === 0 ? (
                   'No topic clusters available yet.'
+                ) : (
+                  <>
+                    {availableClusters.length} topic{' '}
+                    {availableClusters.length === 1 ? 'cluster' : 'clusters'}
+                    {clusters?.updatedAt ? ` · updated ${formatRelativeTime(clusters.updatedAt)}` : ''}
+                  </>
                 )}
               </span>
-              <div className="flex items-center gap-1.5">
-                {onStartClustering && !isClusteringRunning && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onStartClustering && !isClusteringRunning && availableClusters.length === 0 && (
                   <button
                     type="button"
                     onClick={() => void onStartClustering()}
@@ -777,6 +788,28 @@ export function ArticleList({
                     Start Clustering
                   </button>
                 )}
+                {onRedoClustering && !isClusteringRunning && availableClusters.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void onRedoClustering()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Redo Clustering
+                  </button>
+                )}
+                {onDeleteAllClusters &&
+                  !isClusteringRunning &&
+                  (clusters?.clusters.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteAllClusters()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Delete All Clusters
+                    </button>
+                  )}
                 {onStopClustering && isClusteringRunning && (
                   <button
                     type="button"

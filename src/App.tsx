@@ -30,7 +30,9 @@ import { CapacitorPlatformAdapter, getPlatformAdapter } from './platform';
 import { MANUAL_FEED_ID } from './services/articleSaver';
 import { resolveArticleTopics } from './services/clusteringAlgorithm';
 import {
+  deleteAllClusters,
   isMacClusteringSupported,
+  redoMacClustering,
   runMacClustering,
   stopMacClustering,
 } from './services/clusterManager';
@@ -259,6 +261,58 @@ export function App() {
     },
     []
   );
+
+  useEffect(() => {
+    if (!isInitialized || !clusters) return;
+    const validClusterIds = new Set(clusters.clusters.map((c) => c.id));
+    setViewFilter((prev) => {
+      let changed = false;
+      const nextTopicIds = new Set<string>();
+      for (const topicId of prev.topicIds) {
+        if (topicId.startsWith('cluster-') && !validClusterIds.has(topicId)) {
+          changed = true;
+        } else {
+          nextTopicIds.add(topicId);
+        }
+      }
+      return changed ? { ...prev, topicIds: nextTopicIds } : prev;
+    });
+  }, [isInitialized, clusters]);
+
+  const handleRedoClustering = useCallback(async () => {
+    const adapter = getPlatformAdapter();
+    try {
+      const result = await redoMacClustering(adapter);
+      if (result.skipped) {
+        if (result.reason === 'cancelled') {
+          setRefreshBanner('Clustering stopped.');
+        }
+        return;
+      }
+      if (result.reason === 'no_eligible_articles') {
+        setRefreshBanner(
+          `Cleared existing clusters. Need at least 2 unread, unarchived articles to cluster (found ${result.eligibleCount}).`
+        );
+        return;
+      }
+      const count = result.clusterFile?.clusters.length ?? 0;
+      setRefreshBanner(
+        `Rebuilt ${count} topic ${count === 1 ? 'cluster' : 'clusters'} across ${result.eligibleCount} eligible articles.`
+      );
+    } catch (err) {
+      setRefreshBanner(err instanceof Error ? err.message : 'Clustering failed');
+    }
+  }, []);
+
+  const handleDeleteAllClusters = useCallback(async () => {
+    const adapter = getPlatformAdapter();
+    try {
+      await deleteAllClusters(adapter);
+      setRefreshBanner('Deleted all existing topic clusters.');
+    } catch (err) {
+      setRefreshBanner(err instanceof Error ? err.message : 'Failed to delete clusters');
+    }
+  }, []);
 
   const handleClearFeedInbox = useCallback(async (feedId: string) => {
     const adapter = getPlatformAdapter();
@@ -838,9 +892,11 @@ export function App() {
                   setRefreshBanner(err instanceof Error ? err.message : 'Clustering failed');
                 })
               }
+              onRedoClustering={() => void handleRedoClustering()}
               onStopClustering={() => {
                 stopMacClustering();
               }}
+              onDeleteAllClusters={() => void handleDeleteAllClusters()}
               inboxMode={inboxMode}
               onChangeInboxMode={handleChangeInboxMode}
               filter={viewFilter}

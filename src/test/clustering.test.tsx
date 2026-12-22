@@ -17,8 +17,10 @@ import {
 } from '../services/clusteringAlgorithm';
 import {
   EMBEDDINGS_CACHE_FILE,
+  deleteAllClusters,
   isAutoClusteringEnabled,
   loadEmbeddingsCache,
+  redoMacClustering,
   resetClusterWorkerForTests,
   runMacClustering,
   setAutoClusteringEnabled,
@@ -771,6 +773,215 @@ describe('Milestone 4: macOS Topic Clustering (bge-base-en-v1.5 + Mean-Centered 
     expect(
       within(screen.getByTestId('reader-content')).getByTitle(/^Filter by topic /)
     ).toHaveTextContent(/PostgreSQL/i);
+
+    vi.restoreAllMocks();
+  });
+
+  it('prevents low-coherence chaining, orders cluster articles by relevance, and prefers shared terms for labels', () => {
+    const now = 50_000;
+    const articles = [
+      makeArticle(
+        'db-core-1',
+        'SQLite WAL Internals',
+        100,
+        'Write-ahead logging checkpoints in SQLite databases'
+      ),
+      makeArticle(
+        'db-core-2',
+        'SQLite Page Cache Architecture',
+        200,
+        'B-tree pages and SQLite pager memory management'
+      ),
+      makeArticle(
+        'db-peripheral',
+        'SQLite Lock Contention Notes',
+        500, // Newer, but slightly farther from core pair than core-1/core-2 are to each other
+        'Busy handler retries and benchmark telemetry telemetry telemetry telemetry telemetry'
+      ),
+      makeArticle(
+        'bridge-outlier',
+        'Distributed Raft Snapshot Storage',
+        600,
+        'Consensus snapshots with occasional local disk writes'
+      ),
+    ];
+
+    // db-core-1 and db-core-2 sit close together (~0.985 sim).
+    // db-peripheral is relevant to both (~0.76 sim) -> joins cluster, sorted after core pair.
+    // bridge-outlier has sim ~0.58 to db-core-1 (close enough to tempt chaining),
+    // but sim < 0.35 to db-core-2 / db-peripheral -> MUST be rejected by coherence constraints!
+    const embeddings: Record<string, number[]> = {
+      'db-core-1': normalizeL2([0.99, 0.14, 0]),
+      'db-core-2': normalizeL2([0.99, -0.14, 0]),
+      'db-peripheral': normalizeL2([0.76, 0.0, 0.65]),
+      'bridge-outlier': normalizeL2([0.52, 0.72, -0.46]),
+    };
+
+    const result = clusterArticlesUpgma(articles, embeddings, { now });
+    expect(result.clusters).toHaveLength(1);
+    const cluster = result.clusters[0];
+
+    // bridge-outlier must NOT be chained into the cluster
+    expect(cluster.articleIds).not.toContain('bridge-outlier');
+    expect(cluster.articleIds).toHaveLength(3);
+
+    // Most central/relevant articles to the cluster come before the peripheral (even though newer) article
+    expect(cluster.articleIds[2]).toBe('db-peripheral');
+    expect(cluster.articleIds.slice(0, 2).sort()).toEqual(['db-core-1', 'db-core-2']);
+
+    // Shared term "SQLite" across all 3 articles beats single-article repeated "telemetry"
+    expect(cluster.label).toContain('SQLite');
+    expect(cluster.label.toLowerCase()).not.toContain('telemetry');
+  });
+
+  it('supports deleteAllClusters and redoMacClustering with clean re-embedding', async () => {
+    const now = Date.now();
+    const macDesktop = new BrowserFallbackAdapter('mac', true);
+    const android = new BrowserFallbackAdapter('android', false);
+
+    const articles = [
+      makeArticle('a1', 'SQLite WAL Internals', now - 1000),
+      makeArticle('a2', 'SQLite Page Cache Tuning', now - 500),
+      makeArticle('a3', 'Baking Sourdough Bread', now - 200),
+    ];
+    useRssStore.getState().setArticles(articles);
+
+    const firstResult = await runMacClustering(macDesktop, {
+      now,
+      manual: true,
+      workerExecutor: async (req) => ({
+        requestId: req.requestId,
+        ok: true,
+        newEmbeddings: {
+          a1: [1, 0, 0],
+          a2: [0.99, 0.14, 0],
+          a3: [0, 0, 1],
+        },
+        clusterFile: clusterArticlesUpgma(
+          req.eligibleArticles,
+          { a1: [1, 0, 0], a2: [0.99, 0.14, 0], a3: [0, 0, 1] },
+          { now }
+        ),
+        modelId: CLUSTER_MODEL_ID,
+      }),
+    });
+    expect(firstResult.clusterFile?.clusters).toHaveLength(1);
+    expect(Object.keys(await loadEmbeddingsCache(macDesktop)).sort()).toEqual(['a1', 'a2', 'a3']);
+
+    // Redo on Android must skip without wiping synced clusters
+    const androidRedo = await redoMacClustering(android, { now: now + 100 });
+    expect(androidRedo.skipped).toBe(true);
+    expect(androidRedo.reason).toBe('not_mac_desktop');
+
+    // deleteAllClusters clears clusters.json, Zustand store, and embeddings.json
+    const cleared = await deleteAllClusters(macDesktop, { now: now + 200 });
+    expect(cleared.clusters).toEqual([]);
+    expect(useRssStore.getState().clusters?.clusters).toEqual([]);
+    expect(JSON.parse((await macDesktop.readTextFile('clusters.json'))!).clusters).toEqual([]);
+    expect(await loadEmbeddingsCache(macDesktop)).toEqual({});
+
+    // Populate stale cluster + stale embeddings, then call redoMacClustering -> forces clean re-embed
+    await macDesktop.writeTextFile(
+      'clusters.json',
+      JSON.stringify({
+        updatedAt: now + 300,
+        clusters: [{ id: 'cluster-stale', label: 'Stale', articleIds: ['a1', 'a3'] }],
+      })
+    );
+    const redoWorkerSpy = vi.fn(async (req) => {
+      const vectors: Record<string, number[]> = {
+        a1: [1, 0, 0],
+        a2: [0.98, 0.2, 0],
+        a3: [0, 0, 1],
+      };
+      return {
+        requestId: req.requestId,
+        ok: true as const,
+        newEmbeddings: vectors,
+        clusterFile: clusterArticlesUpgma(req.eligibleArticles, vectors, { now: now + 400 }),
+        modelId: CLUSTER_MODEL_ID,
+      };
+    });
+
+    const redoResult = await redoMacClustering(macDesktop, {
+      now: now + 400,
+      workerExecutor: redoWorkerSpy,
+    });
+    expect(redoResult.skipped).toBe(false);
+    expect(redoResult.embeddedNewCount).toBe(3);
+    expect(
+      redoWorkerSpy.mock.calls[0][0].itemsToEmbed.map((item: { id: string }) => item.id).sort()
+    ).toEqual([
+      'a1',
+      'a2',
+      'a3',
+    ]);
+    expect(redoResult.clusterFile?.clusters).toHaveLength(1);
+    expect(redoResult.clusterFile?.clusters[0].articleIds.sort()).toEqual(['a1', 'a2']);
+  });
+
+  it('provides Delete All Clusters and Redo Clustering options in Feeds Manager and Inbox Clustered View on macOS', async () => {
+    const now = Date.now();
+    const macDesktop = new BrowserFallbackAdapter('mac', true);
+    vi.spyOn(macDesktop, 'httpGet').mockResolvedValue({ status: 304, body: '', headers: {} });
+
+    await macDesktop.writeTextFile(
+      'feeds.json',
+      JSON.stringify([
+        { id: 'f1', url: 'https://example.com/rss.xml', title: 'Tech Feed', lastPolledAt: now },
+      ])
+    );
+    await macDesktop.writeTextFile(
+      'articles/a1.json',
+      JSON.stringify(makeArticle('a1', 'SQLite WAL Internals', now - 1000))
+    );
+    await macDesktop.writeTextFile(
+      'articles/a2.json',
+      JSON.stringify(makeArticle('a2', 'SQLite Page Cache Tuning', now - 2000))
+    );
+    await macDesktop.writeTextFile(
+      'clusters.json',
+      JSON.stringify({
+        updatedAt: now,
+        clusters: [
+          {
+            id: 'cluster-a1',
+            label: 'SQLite',
+            articleIds: ['a1', 'a2'],
+          },
+        ],
+      })
+    );
+
+    const platformModule = await import('../platform');
+    vi.spyOn(platformModule, 'getPlatformAdapter').mockReturnValue(macDesktop);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SQLite WAL Internals')).toBeInTheDocument();
+    });
+
+    // Switch to Clustered view -> shows Redo Clustering and Delete All Clusters
+    fireEvent.click(screen.getByRole('button', { name: /Clustered/i }));
+    expect(screen.getByRole('heading', { level: 3, name: 'SQLite' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Redo Clustering/i })).toBeEnabled();
+    const inboxDeleteBtn = screen.getByRole('button', { name: /Delete All Clusters/i });
+    expect(inboxDeleteBtn).toBeEnabled();
+
+    // Delete all clusters from Clustered view -> clears cluster section and updates disk
+    fireEvent.click(inboxDeleteBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { level: 3, name: 'SQLite' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/No topic clusters available yet\./i)).toBeInTheDocument();
+    expect(JSON.parse((await macDesktop.readTextFile('clusters.json'))!).clusters).toEqual([]);
+
+    // Navigate to Feeds Manager -> verifies Redo Clustering and Delete All Clusters buttons exist
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Feeds/i }));
+    expect(screen.getByRole('button', { name: /Redo Clustering/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Delete All Clusters/i })).toBeDisabled();
 
     vi.restoreAllMocks();
   });
