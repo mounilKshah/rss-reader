@@ -285,6 +285,7 @@ interface FoldedDeviceEntry {
   hasArchived: boolean;
   hasNotInterested: boolean;
   hasDeleted: boolean;
+  hasDigestHidden: boolean;
 }
 
 function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
@@ -309,8 +310,12 @@ function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
       hasSaved: (existing?.hasSaved ?? false) || typeof event.isSaved === 'boolean',
       hasArchived: (existing?.hasArchived ?? false) || typeof event.isArchived === 'boolean',
       hasNotInterested:
-        (existing?.hasNotInterested ?? false) || typeof event.isNotInterested === 'boolean',
+        (existing?.hasNotInterested ?? false) ||
+        typeof event.isNotInterested === 'boolean' ||
+        typeof event.notInterested === 'boolean',
       hasDeleted: (existing?.hasDeleted ?? false) || typeof event.isDeleted === 'boolean',
+      hasDigestHidden:
+        (existing?.hasDigestHidden ?? false) || typeof event.digestHidden === 'boolean',
     });
   }
 
@@ -372,6 +377,14 @@ function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
             isDeleted: state.isDeleted,
             ...(state.isDeletedTs !== undefined && state.isDeletedTs !== state.updatedAt
               ? { isDeletedTs: state.isDeletedTs }
+              : {}),
+          }
+        : {}),
+      ...(entry.hasDigestHidden && typeof state.digestHidden === 'boolean'
+        ? {
+            digestHidden: state.digestHidden,
+            ...(state.digestHiddenTs !== undefined && state.digestHiddenTs !== state.updatedAt
+              ? { digestHiddenTs: state.digestHiddenTs }
               : {}),
           }
         : {}),

@@ -54,12 +54,15 @@ export type StateEvent = {
   isSaved?: boolean;
   isArchived?: boolean;
   isNotInterested?: boolean;
+  notInterested?: boolean;
+  digestHidden?: boolean;
   isDeleted?: boolean;
   ts: number;                 // Epoch ms
   // Optional per-field timestamps emitted during log compaction to preserve exact LWW semantics
   isSavedTs?: number;
   isArchivedTs?: number;
   isNotInterestedTs?: number;
+  digestHiddenTs?: number;
   isDeletedTs?: number;
   readPercentageTs?: number;
   progressResetTs?: number;

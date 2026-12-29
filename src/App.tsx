@@ -8,10 +8,12 @@ import {
   Moon,
   RefreshCw,
   Rss,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { ArticleList, ArticleViewTab } from './components/ArticleList';
 import { DashboardView } from './components/DashboardView';
+import { DigestTab } from './components/DigestTab';
 import { FeedManager } from './components/FeedManager';
 import {
   AuthorOption,
@@ -28,6 +30,7 @@ import { useAppLifecycle } from './hooks/useAppLifecycle';
 import { useArticleActions } from './hooks/useArticleActions';
 import { CapacitorPlatformAdapter, getPlatformAdapter } from './platform';
 import { MANUAL_FEED_ID } from './services/articleSaver';
+import { TDD_FEED_ID } from './services/tddDigestService';
 import { resolveArticleTopics } from './services/clusteringAlgorithm';
 import {
   deleteAllClusters,
@@ -48,7 +51,7 @@ import { useRssStore } from './store/useRssStore';
 import { PAPER_FEED_ID, PAPER_SOURCE_NAME, type FeedItem } from './types/rss';
 import { normalizeAuthor } from './utils/format';
 
-type AppTab = ArticleViewTab | 'feeds' | 'dashboard';
+type AppTab = ArticleViewTab | 'digest' | 'feeds' | 'dashboard';
 
 const THEME_STORAGE_KEY = 'rss_theme';
 
@@ -83,6 +86,8 @@ export function App() {
   const pdfs = useRssStore((s) => s.pdfs);
   const articleStates = useRssStore((s) => s.articleStates);
   const clusters = useRssStore((s) => s.clusters);
+  const ephemeralArticle = useRssStore((s) => s.ephemeralArticle);
+  const clearEphemeralArticle = useRssStore((s) => s.clearEphemeralArticle);
   const isClusteringRunning = useRssStore((s) => s.isClusteringRunning);
   const isInitialized = useRssStore((s) => s.isInitialized);
 
@@ -432,8 +437,10 @@ export function App() {
       const isDeleted = state?.isDeleted ?? false;
 
       if (!isArchived && !isNotInterested && !isDeleted) {
-        inbox.push(entry);
-        inboxCounts.set(article.feedId, (inboxCounts.get(article.feedId) ?? 0) + 1);
+        if (article.feedId !== TDD_FEED_ID) {
+          inbox.push(entry);
+          inboxCounts.set(article.feedId, (inboxCounts.get(article.feedId) ?? 0) + 1);
+        }
         if (readPercentage > 0 && readPercentage < 90) {
           inProgress.push(entry);
         }
@@ -622,12 +629,18 @@ export function App() {
     });
   }, [activeSectionItems, articleTopicMap, viewFilter]);
 
-  const selectedArticle = useMemo(
-    () =>
-      selectedItem?.type === 'article'
-        ? articles.find((a) => a.id === selectedItem.id) ?? null
-        : null,
-    [articles, selectedItem]
+  const selectedArticle = useMemo(() => {
+    if (selectedItem?.type !== 'article') return null;
+    return (
+      articles.find((a) => a.id === selectedItem.id) ??
+      (ephemeralArticle?.id === selectedItem.id ? ephemeralArticle : null)
+    );
+  }, [articles, ephemeralArticle, selectedItem]);
+
+  const isSelectedArticleEphemeral = Boolean(
+    selectedArticle &&
+      ephemeralArticle?.id === selectedArticle.id &&
+      !articles.some((a) => a.id === selectedArticle.id)
   );
 
   const selectedPdf = useMemo(
@@ -669,9 +682,27 @@ export function App() {
         article={selectedArticle}
         feedTitle={feedTitleMap.get(selectedArticle.feedId) ?? selectedArticle.sourceName}
         topic={articleTopicMap.get(selectedArticle.id) ?? null}
+        isEphemeral={isSelectedArticleEphemeral}
+        onSaveToLibrary={(art) => {
+          void useRssStore
+            .getState()
+            .saveDigestItem(getPlatformAdapter(), {
+              id: art.id,
+              title: art.title,
+              url: art.url,
+              domain: art.sourceName || '',
+              position: 0,
+            })
+            .catch(() => {});
+        }}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
-        onBack={() => setSelectedItem(null)}
+        onBack={() => {
+          if (isSelectedArticleEphemeral) {
+            clearEphemeralArticle();
+          }
+          setSelectedItem(null);
+        }}
         onSelectTopic={(topicId) => {
           setViewFilter((prev) => ({
             ...prev,
@@ -717,6 +748,7 @@ export function App() {
     count?: number;
   }> = [
     { id: 'inbox', label: 'Inbox', icon: Inbox, count: inboxItems.length },
+    { id: 'digest', label: 'Digest', icon: Sparkles },
     { id: 'in_progress', label: 'In Progress', icon: BookOpen, count: inProgressItems.length },
     { id: 'saved', label: 'Saved', icon: Bookmark, count: savedItems.length },
     { id: 'archived', label: 'Archived', icon: Archive },
@@ -849,6 +881,12 @@ export function App() {
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Loading Syncthing library…
           </div>
+        ) : activeTab === 'digest' ? (
+          <DigestTab
+            onOpenArticle={(article) => {
+              setSelectedItem({ type: 'article', id: article.id });
+            }}
+          />
         ) : activeTab === 'dashboard' ? (
           <DashboardView
             onOpenItem={(itemType, itemId) => setSelectedItem({ type: itemType, id: itemId })}

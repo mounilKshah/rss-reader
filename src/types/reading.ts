@@ -30,6 +30,7 @@ export interface ReadingState {
   isArchived: boolean;
   isNotInterested: boolean;
   isDeleted?: boolean;
+  digestHidden?: boolean;
   updatedAt: number;
   // Backward-compatible alias and per-field LWW timestamps
   articleId?: string;
@@ -37,6 +38,7 @@ export interface ReadingState {
   isArchivedTs: number;
   isNotInterestedTs: number;
   isDeletedTs?: number;
+  digestHiddenTs?: number;
   readPercentageTs?: number;
   progressResetTs?: number;
   pdfPositionTs?: number;

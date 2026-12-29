@@ -45,6 +45,11 @@ export interface PlatformAdapter {
   deleteFile(relativePath: string): Promise<void>;
   renameFile(fromRelativePath: string, toRelativePath: string): Promise<void>;
   httpGet(url: string, headers?: Record<string, string>): Promise<HttpResponse>;
+  fetchText(url: string): Promise<string>;
+  listDigestFiles(): Promise<string[]>;
+  readDigestFile(filename: string): Promise<string>;
+  writeDigestFileAtomic(filename: string, content: string): Promise<void>;
+  deleteDigestFile(filename: string): Promise<void>;
   listPdfFiles(): Promise<PdfFileEntry[]>;
   computePartialSha256(absoluteUri: string, fileSize: number): Promise<string>;
   getPdfStreamUrl(absoluteUri: string): string;

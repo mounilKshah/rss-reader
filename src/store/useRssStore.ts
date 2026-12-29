@@ -11,6 +11,7 @@ import {
   type StateEvent,
   type TrashedArticle,
 } from '../types/rss';
+import type { DigestDay, DigestItem } from '../types/digest';
 import type { DeviceId, PlatformAdapter } from '../platform/adapter';
 import type { ImportSummary } from '../services/fetcher';
 import type { ParsedOpmlFeed } from '../services/opml';
@@ -39,6 +40,10 @@ export interface RssStoreState {
   articleStates: Record<string, ArticleState>;
   sessions: ReadingSessionEvent[];
   clusters: ClusterFile | null;
+  digestDays: DigestDay[];
+  digestLoading: boolean;
+  digestError: string | null;
+  ephemeralArticle: Article | null;
   isClusteringRunning: boolean;
   autoClusteringEnabled: boolean;
   isInitialized: boolean;
@@ -60,6 +65,18 @@ export interface RssStoreState {
   setSessions: (sessions: ReadingSessionEvent[]) => void;
   appendSessionEvents: (events: ReadingSessionEvent[]) => void;
   setClusters: (clusters: ClusterFile | null) => void;
+  setDigestDays: (days: DigestDay[]) => void;
+  setEphemeralArticle: (article: Article | null) => void;
+  clearEphemeralArticle: () => void;
+  loadDigestsFromDisk: (adapter?: PlatformAdapter) => Promise<void>;
+  refreshTddDigest: (adapter?: PlatformAdapter) => Promise<void>;
+  readDigestItem: (
+    adapter: PlatformAdapter,
+    item: DigestItem
+  ) => Promise<{ article: Article; isEphemeral: boolean }>;
+  saveDigestItem: (adapter: PlatformAdapter, item: DigestItem) => Promise<Article>;
+  hideDigestItem: (adapter: PlatformAdapter, item: DigestItem) => Promise<void>;
+  undoHideDigestItem: (adapter: PlatformAdapter, itemId: string) => Promise<void>;
   setClusteringRunning: (running: boolean) => void;
   setAutoClusteringEnabled: (enabled: boolean) => void;
   setInitialized: (initialized: boolean) => void;
@@ -142,10 +159,12 @@ export function foldStateEvent(
         isArchived: false,
         isNotInterested: false,
         isDeleted: false,
+        digestHidden: false,
         isSavedTs: 0,
         isArchivedTs: 0,
         isNotInterestedTs: 0,
         isDeletedTs: 0,
+        digestHiddenTs: 0,
         readPercentageTs: 0,
         progressResetTs: 0,
         pdfPositionTs: 0,
@@ -169,6 +188,10 @@ export function foldStateEvent(
     typeof event.isDeletedTs === 'number' && Number.isFinite(event.isDeletedTs)
       ? event.isDeletedTs
       : eventTs;
+  const digestHiddenTs =
+    typeof event.digestHiddenTs === 'number' && Number.isFinite(event.digestHiddenTs)
+      ? event.digestHiddenTs
+      : eventTs;
   const readPercentageTs =
     typeof event.readPercentageTs === 'number' && Number.isFinite(event.readPercentageTs)
       ? event.readPercentageTs
@@ -189,6 +212,7 @@ export function foldStateEvent(
     archivedTs,
     notInterestedTs,
     deletedTs,
+    digestHiddenTs,
     readPercentageTs,
     incomingResetTs,
     pdfPositionTs
@@ -239,8 +263,14 @@ export function foldStateEvent(
     next.isArchivedTs = archivedTs;
   }
 
-  if (typeof event.isNotInterested === 'boolean' && notInterestedTs >= next.isNotInterestedTs) {
-    next.isNotInterested = event.isNotInterested;
+  const resolvedNotInterested =
+    typeof event.isNotInterested === 'boolean'
+      ? event.isNotInterested
+      : typeof event.notInterested === 'boolean'
+        ? event.notInterested
+        : undefined;
+  if (typeof resolvedNotInterested === 'boolean' && notInterestedTs >= next.isNotInterestedTs) {
+    next.isNotInterested = resolvedNotInterested;
     next.isNotInterestedTs = notInterestedTs;
   }
 
@@ -249,10 +279,15 @@ export function foldStateEvent(
     next.isDeletedTs = deletedTs;
   }
 
+  if (typeof event.digestHidden === 'boolean' && digestHiddenTs >= (next.digestHiddenTs ?? 0)) {
+    next.digestHidden = event.digestHidden;
+    next.digestHiddenTs = digestHiddenTs;
+  }
+
   return next;
 }
 
-export const useRssStore = create<RssStoreState>((set) => ({
+export const useRssStore = create<RssStoreState>((set, get) => ({
   deviceId: null,
   syncRoot: '',
   feeds: [],
@@ -262,6 +297,10 @@ export const useRssStore = create<RssStoreState>((set) => ({
   articleStates: {},
   sessions: [],
   clusters: null,
+  digestDays: [],
+  digestLoading: false,
+  digestError: null,
+  ephemeralArticle: null,
   isClusteringRunning: false,
   autoClusteringEnabled: readStoredAutoClusteringEnabled(),
   isInitialized: false,
@@ -369,6 +408,12 @@ export const useRssStore = create<RssStoreState>((set) => ({
                 isDeletedTs: incomingState.isDeletedTs ?? incomingState.updatedAt,
               }
             : {}),
+          ...(incomingState.digestHidden || (incomingState.digestHiddenTs ?? 0) > 0
+            ? {
+                digestHidden: incomingState.digestHidden,
+                digestHiddenTs: incomingState.digestHiddenTs ?? incomingState.updatedAt,
+              }
+            : {}),
           ts: incomingState.updatedAt,
         };
         const existing = nextStates[itemId];
@@ -385,7 +430,8 @@ export const useRssStore = create<RssStoreState>((set) => ({
           folded.isSaved !== existing.isSaved ||
           folded.isArchived !== existing.isArchived ||
           folded.isNotInterested !== existing.isNotInterested ||
-          folded.isDeleted !== existing.isDeleted
+          folded.isDeleted !== existing.isDeleted ||
+          folded.digestHidden !== existing.digestHidden
         ) {
           nextStates[itemId] = folded;
           changed = true;
@@ -431,6 +477,143 @@ export const useRssStore = create<RssStoreState>((set) => ({
       return { sessions: merged };
     }),
   setClusters: (clusters) => set({ clusters }),
+  setDigestDays: (digestDays) => set({ digestDays }),
+  setEphemeralArticle: (ephemeralArticle) => set({ ephemeralArticle }),
+  clearEphemeralArticle: () => set({ ephemeralArticle: null }),
+  loadDigestsFromDisk: async (adapterArg) => {
+    const [{ getPlatformAdapter }, { loadDigestDaysFromDisk }] = await Promise.all([
+      import('../platform'),
+      import('../services/tddDigestService'),
+    ]);
+    const adapter = adapterArg ?? getPlatformAdapter();
+    try {
+      const digestDays = await loadDigestDaysFromDisk(adapter);
+      set({ digestDays, digestError: null });
+    } catch (err) {
+      set({
+        digestError: err instanceof Error ? err.message : 'Failed to load digests',
+      });
+    }
+  },
+  refreshTddDigest: async (adapterArg) => {
+    const [{ getPlatformAdapter }, { loadDigestDaysFromDisk, syncLast7Days }] = await Promise.all([
+      import('../platform'),
+      import('../services/tddDigestService'),
+    ]);
+    const adapter = adapterArg ?? getPlatformAdapter();
+    set({ digestLoading: true, digestError: null });
+    try {
+      const summary = await syncLast7Days(adapter);
+      const digestDays = await loadDigestDaysFromDisk(adapter);
+      set({
+        digestDays,
+        digestLoading: false,
+        digestError:
+          summary.errors.length > 0
+            ? `Failed to fetch ${summary.errors.length} digest day(s): ${summary.errors[0].error}`
+            : null,
+      });
+    } catch (err) {
+      set({
+        digestLoading: false,
+        digestError: err instanceof Error ? err.message : 'Failed to refresh TDD.cat digest',
+      });
+    }
+  },
+  readDigestItem: async (adapter, item) => {
+    const [{ appendStateEvent }, { buildEphemeralArticle, TDD_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/tddDigestService'),
+    ]);
+
+    let article = get().articles.find((a) => a.id === item.id);
+    if (!article) {
+      const html = await adapter.fetchText(item.url);
+      article = buildEphemeralArticle(html, item);
+      await adapter.writeTextFile(`articles/${article.id}.json`, JSON.stringify(article));
+      get().upsertArticles([article]);
+    }
+
+    const currentPct = get().articleStates[article.id]?.readPercentage ?? 0;
+    if (currentPct <= 0) {
+      await appendStateEvent(adapter, {
+        itemId: article.id,
+        articleId: article.id,
+        feedId: article.feedId || TDD_FEED_ID,
+        readPercentage: 1,
+        isDeleted: false,
+        ts: Date.now(),
+      });
+    }
+
+    set({ ephemeralArticle: null });
+    return { article, isEphemeral: false };
+  },
+  saveDigestItem: async (adapter, item) => {
+    const [{ appendStateEvent }, { buildEphemeralArticle, TDD_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/tddDigestService'),
+    ]);
+    const ephemeral = get().ephemeralArticle;
+    let savedArticle: Article;
+
+    if (ephemeral && ephemeral.id === item.id) {
+      await adapter.writeTextFile(`articles/${ephemeral.id}.json`, JSON.stringify(ephemeral));
+      get().upsertArticles([ephemeral]);
+      savedArticle = ephemeral;
+      set({ ephemeralArticle: null });
+    } else {
+      const existing = get().articles.find((a) => a.id === item.id);
+      if (existing) {
+        savedArticle = existing;
+      } else {
+        const html = await adapter.fetchText(item.url);
+        savedArticle = buildEphemeralArticle(html, item);
+        await adapter.writeTextFile(`articles/${savedArticle.id}.json`, JSON.stringify(savedArticle));
+        get().upsertArticles([savedArticle]);
+      }
+    }
+
+    await appendStateEvent(adapter, {
+      itemId: item.id,
+      articleId: item.id,
+      feedId: savedArticle.feedId || TDD_FEED_ID,
+      isSaved: true,
+      isDeleted: false,
+      ts: Date.now(),
+    });
+    return savedArticle;
+  },
+  hideDigestItem: async (adapter, item) => {
+    const [{ appendStateEvent }, { TDD_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/tddDigestService'),
+    ]);
+    await appendStateEvent(adapter, {
+      itemId: item.id,
+      articleId: item.id,
+      feedId: TDD_FEED_ID,
+      digestHidden: true,
+      notInterested: true,
+      isNotInterested: true,
+      ts: Date.now(),
+    });
+  },
+  undoHideDigestItem: async (adapter, itemId) => {
+    const [{ appendStateEvent }, { TDD_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/tddDigestService'),
+    ]);
+    await appendStateEvent(adapter, {
+      itemId,
+      articleId: itemId,
+      feedId: TDD_FEED_ID,
+      digestHidden: false,
+      notInterested: false,
+      isNotInterested: false,
+      ts: Date.now(),
+    });
+  },
   setClusteringRunning: (isClusteringRunning) => set({ isClusteringRunning }),
   setAutoClusteringEnabled: (autoClusteringEnabled) => {
     if (typeof localStorage !== 'undefined') {
@@ -478,6 +661,10 @@ export const useRssStore = create<RssStoreState>((set) => ({
       articleStates: {},
       sessions: [],
       clusters: null,
+      digestDays: [],
+      digestLoading: false,
+      digestError: null,
+      ephemeralArticle: null,
       isClusteringRunning: false,
       autoClusteringEnabled: readStoredAutoClusteringEnabled(),
       isInitialized: false,

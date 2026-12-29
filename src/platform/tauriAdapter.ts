@@ -153,6 +153,46 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     };
   }
 
+  async fetchText(url: string): Promise<string> {
+    const response = await this.httpGet(url, {
+      'User-Agent': 'PersonalRSSReader/1.0',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    });
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`HTTP ${response.status} fetching ${url}`);
+    }
+    return response.body;
+  }
+
+  async listDigestFiles(): Promise<string[]> {
+    const dirPath = await this.resolvePath('digests');
+    if (!(await exists(dirPath))) {
+      await mkdir(dirPath, { recursive: true });
+      return [];
+    }
+    const entries = await readDir(dirPath);
+    return entries.map((entry) => entry.name).filter((name) => !isIgnoredPdfEntry(name));
+  }
+
+  async readDigestFile(filename: string): Promise<string> {
+    const content = await this.readTextFile(`digests/${filename}`);
+    if (content === null) {
+      throw new Error(`Digest file not found: ${filename}`);
+    }
+    return content;
+  }
+
+  async writeDigestFileAtomic(filename: string, content: string): Promise<void> {
+    const tmpPath = `digests/${filename}.tmp`;
+    const finalPath = `digests/${filename}`;
+    await this.writeTextFile(tmpPath, content);
+    await this.renameFile(tmpPath, finalPath);
+  }
+
+  async deleteDigestFile(filename: string): Promise<void> {
+    await this.deleteFile(`digests/${filename}`);
+  }
+
   private async ensureAssetScopeForPdfs(pdfsDir: string): Promise<void> {
     try {
       await invoke('allow_pdf_directory', { dir: pdfsDir });

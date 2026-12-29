@@ -215,6 +215,40 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
     };
   }
 
+  async fetchText(url: string): Promise<string> {
+    const response = await this.httpGet(url, {
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    });
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`HTTP ${response.status} fetching ${url}`);
+    }
+    return response.body;
+  }
+
+  async listDigestFiles(): Promise<string[]> {
+    const entries = await this.listDir('digests');
+    return entries.filter((name) => !isIgnoredPdfEntry(name));
+  }
+
+  async readDigestFile(filename: string): Promise<string> {
+    const content = await this.readTextFile(`digests/${filename}`);
+    if (content === null) {
+      throw new Error(`Digest file not found: ${filename}`);
+    }
+    return content;
+  }
+
+  async writeDigestFileAtomic(filename: string, content: string): Promise<void> {
+    const tmpPath = `digests/${filename}.tmp`;
+    const finalPath = `digests/${filename}`;
+    await this.writeTextFile(tmpPath, content);
+    await this.renameFile(tmpPath, finalPath);
+  }
+
+  async deleteDigestFile(filename: string): Promise<void> {
+    await this.deleteFile(`digests/${filename}`);
+  }
+
   private getPdfBytes(relativePath: string): Uint8Array | null {
     const clean = normalizeRelativePath(relativePath);
     const bin = this.binaryStore.get(clean);
