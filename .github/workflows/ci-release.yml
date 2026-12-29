@@ -119,7 +119,7 @@ jobs:
     name: Build macOS Tauri App
     needs: test
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -129,6 +129,8 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -140,12 +142,12 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build macOS .app bundle
+      - name: Build macOS .app bundle (arm64)
         env:
           VITE_BUILD_NUMBER: ${{ github.run_number }}
         run: |
-          npx tauri build --bundles app --config '{"bundle":{"macOS":{"bundleVersion":"${{ github.run_number }}"}}}'
-          tar -czf "Personal-RSS-Reader-0.1.0-b${{ github.run_number }}-arm64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "Personal RSS Reader.app"
+          npx tauri build --target aarch64-apple-darwin --bundles app --config '{"bundle":{"macOS":{"bundleVersion":"${{ github.run_number }}"}}}'
+          tar -czf "Personal-RSS-Reader-0.1.0-b${{ github.run_number }}-arm64.app.tar.gz" -C "src-tauri/target/aarch64-apple-darwin/release/bundle/macos" "Personal RSS Reader.app"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
