@@ -56,15 +56,14 @@ function main() {
   const options = parseArgs(process.argv.slice(2));
   const repoArgs = options.repo ? ['--repo', options.repo] : [];
 
-  const releases = ghJson([
-    'release',
-    'list',
-    ...repoArgs,
-    '--limit',
-    '10',
-    '--json',
-    'tagName,createdAt,isDraft,isPrerelease',
-  ]);
+  const apiRepoPath = options.repo ? `repos/${options.repo}` : 'repos/{owner}/{repo}';
+  const rawReleases = ghJson(['api', `${apiRepoPath}/releases?per_page=10`]);
+  const releases = rawReleases.map((rel) => ({
+    tagName: rel.tag_name,
+    createdAt: rel.created_at,
+    isDraft: Boolean(rel.draft),
+    isPrerelease: Boolean(rel.prerelease),
+  }));
 
   const buildReleases = releases
     .filter((rel) => !rel.isDraft && /^build-\d+$/.test(rel.tagName))
