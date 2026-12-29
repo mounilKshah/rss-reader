@@ -6,6 +6,7 @@ import type {
   ReadingSessionEvent,
   ReadingState,
 } from './reading';
+import type { RecBucket, RecFeedback, RecSourceGroup } from './recommendations';
 
 export type {
   FeedItem,
@@ -67,6 +68,11 @@ export type StateEvent = {
   readPercentageTs?: number;
   progressResetTs?: number;
   pdfPositionTs?: number;
+  // Personalized recommendation engine telemetry
+  eventType?: 'state' | 'rec_impression' | 'rec_open' | 'rec_feedback';
+  recBucket?: RecBucket;
+  recSourceGroup?: RecSourceGroup;
+  recFeedback?: RecFeedback;
 } & ({ itemId: string } | { articleId: string });
 
 export type ArticleState = ReadingState;

@@ -6,6 +6,7 @@ interface DigestRowProps {
   isSaved: boolean;
   readPercentage?: number;
   isLoading: boolean;
+  isTopPick?: boolean;
   onRead: () => void;
   onSave: () => void;
   onNotInterested: () => void;
@@ -16,6 +17,7 @@ export function DigestRow({
   isSaved,
   readPercentage = 0,
   isLoading,
+  isTopPick = false,
   onRead,
   onSave,
   onNotInterested,
@@ -44,6 +46,11 @@ export function DigestRow({
         </div>
         <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span className="truncate font-medium">{item.domain}</span>
+          {isTopPick && (
+            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+              Top Pick
+            </span>
+          )}
           {isRead ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
               <CheckCircle2 className="h-3 w-3" />

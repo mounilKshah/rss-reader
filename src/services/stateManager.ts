@@ -1,6 +1,7 @@
 import type { DeviceId, PlatformAdapter } from '../platform/adapter';
 import {
   foldStateEvent,
+  isTelemetryStateEvent,
   normalizePdfPosition,
   resolveEventItemId,
   useRssStore,
@@ -39,6 +40,7 @@ export const DEFAULT_STIGNORE_CONTENT = [
   'trash/*.tmp',
   'embeddings.json',
   'embeddings.*',
+  'ml/',
   '.DS_Store',
   'Thumbs.db',
   '',
@@ -230,6 +232,7 @@ export async function loadStateFromDisk(
   allEvents.sort((a, b) => a.ts - b.ts);
 
   for (const event of allEvents) {
+    if (isTelemetryStateEvent(event)) continue;
     const itemId = resolveEventItemId(event);
     if (!itemId) continue;
     folded[itemId] = foldStateEvent(folded[itemId], event);
@@ -291,8 +294,13 @@ interface FoldedDeviceEntry {
 function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
   const events = parseNdjsonLines(raw);
   const byItem = new Map<string, FoldedDeviceEntry>();
+  const telemetryEvents: StateEvent[] = [];
 
   for (const event of events) {
+    if (isTelemetryStateEvent(event)) {
+      telemetryEvents.push(event);
+      continue;
+    }
     const itemId = resolveEventItemId(event);
     if (!itemId) continue;
     const existing = byItem.get(itemId);
@@ -391,6 +399,13 @@ function buildCanonicalEventsFromRaw(raw: string): StateEvent[] {
       ts: state.updatedAt,
     };
     canonical.push(line);
+  }
+
+  // Keep recent recommendation telemetry events intact (cap to last 500 to bound log growth)
+  if (telemetryEvents.length > 0) {
+    telemetryEvents.sort((a, b) => a.ts - b.ts);
+    const keep = telemetryEvents.slice(-500);
+    canonical.push(...keep);
   }
 
   return canonical;
@@ -774,7 +789,7 @@ export async function loadClustersFromDisk(
 
 export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<void> {
   const { loadTrashFromDisk } = await import('./trashManager');
-  const [syncRoot, feeds, articles, trashedArticles, articleStates, sessions, clusters, pdfs] =
+  const [syncRoot, feeds, articles, trashedArticles, articleStates, sessions, clusters, pdfs, recommendations] =
     await Promise.all([
       adapter.getSyncRoot(),
       loadFeedsFromDisk(adapter),
@@ -784,6 +799,7 @@ export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<vo
       loadSessionsFromDisk(adapter).catch(() => []),
       loadClustersFromDisk(adapter),
       indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
+      adapter.readRecommendations().catch(() => null),
     ]);
 
   const store = useRssStore.getState();
@@ -795,6 +811,7 @@ export async function hydrateStoreFromDisk(adapter: PlatformAdapter): Promise<vo
   store.setArticleStates(articleStates);
   store.setSessions(sessions);
   store.setClusters(clusters);
+  store.setRecommendations(recommendations);
   store.setInitialized(true);
 }
 
@@ -812,15 +829,17 @@ export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): 
     return articleStates;
   });
 
-  const [feeds, articles, trashedArticles, , sessions, clusters, pdfs] = await Promise.all([
-    loadFeedsFromDisk(adapter),
-    loadArticlesFromDisk(adapter),
-    loadTrashFromDisk(adapter).catch(() => []),
-    statePromise,
-    loadSessionsFromDisk(adapter).catch(() => []),
-    loadClustersFromDisk(adapter),
-    indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
-  ]);
+  const [feeds, articles, trashedArticles, , sessions, clusters, pdfs, recommendations] =
+    await Promise.all([
+      loadFeedsFromDisk(adapter),
+      loadArticlesFromDisk(adapter),
+      loadTrashFromDisk(adapter).catch(() => []),
+      statePromise,
+      loadSessionsFromDisk(adapter).catch(() => []),
+      loadClustersFromDisk(adapter),
+      indexPdfFiles(adapter, { updateStore: false }).catch(() => []),
+      adapter.readRecommendations().catch(() => null),
+    ]);
 
   const store = useRssStore.getState();
   store.setFeeds(feeds);
@@ -829,4 +848,5 @@ export async function reloadStateAndMetadataFromDisk(adapter: PlatformAdapter): 
   store.setPdfs(pdfs);
   store.setSessions(sessions);
   store.setClusters(clusters);
+  store.setRecommendations(recommendations);
 }

@@ -12,6 +12,14 @@ import {
   type TrashedArticle,
 } from '../types/rss';
 import type { DigestDay, DigestItem } from '../types/digest';
+import type { BlogContent, BlogIndexEntry, WeeklyBlogLink, WeeklyBlogPost } from '../types/blogs';
+import type {
+  DiscoverSourceFilter,
+  RecEventType,
+  RecFeedback,
+  RecommendationItem,
+  RecommendationsManifest,
+} from '../types/recommendations';
 import type { DeviceId, PlatformAdapter } from '../platform/adapter';
 import type { ImportSummary } from '../services/fetcher';
 import type { ParsedOpmlFeed } from '../services/opml';
@@ -43,6 +51,17 @@ export interface RssStoreState {
   digestDays: DigestDay[];
   digestLoading: boolean;
   digestError: string | null;
+  blogsIndex: BlogIndexEntry[];
+  weeklyBlogPosts: WeeklyBlogPost[];
+  activeBlogContent: BlogContent | null;
+  blogsLoading: boolean;
+  blogsError: string | null;
+  isRefreshingWeeklyBlogs: boolean;
+  recommendations: RecommendationsManifest | null;
+  recommendationsLoading: boolean;
+  discoverSourceFilter: DiscoverSourceFilter;
+  discoverBalance: number;
+  discoverShuffleSeed: number;
   ephemeralArticle: Article | null;
   isClusteringRunning: boolean;
   autoClusteringEnabled: boolean;
@@ -77,6 +96,30 @@ export interface RssStoreState {
   saveDigestItem: (adapter: PlatformAdapter, item: DigestItem) => Promise<Article>;
   hideDigestItem: (adapter: PlatformAdapter, item: DigestItem) => Promise<void>;
   undoHideDigestItem: (adapter: PlatformAdapter, itemId: string) => Promise<void>;
+  loadBlogs: (adapter?: PlatformAdapter) => Promise<void>;
+  refreshWeeklyBlogs: (adapter?: PlatformAdapter) => Promise<void>;
+  openBlog: (
+    adapter: PlatformAdapter,
+    entry: BlogIndexEntry | WeeklyBlogLink
+  ) => Promise<BlogContent>;
+  clearActiveBlog: () => void;
+  promoteBlogToSaved: (
+    adapter: PlatformAdapter,
+    entry: Pick<BlogIndexEntry, 'id'>
+  ) => Promise<void>;
+  hideBlog: (adapter: PlatformAdapter, id: string) => Promise<void>;
+  undoHideBlog: (adapter: PlatformAdapter, id: string) => Promise<void>;
+  setRecommendations: (manifest: RecommendationsManifest | null) => void;
+  loadRecommendations: (adapter?: PlatformAdapter) => Promise<void>;
+  setDiscoverSourceFilter: (filter: DiscoverSourceFilter) => void;
+  setDiscoverBalance: (balance: number) => void;
+  shuffleDiscoverMix: () => void;
+  logRecEvent: (
+    adapter: PlatformAdapter,
+    eventType: RecEventType,
+    item: Pick<RecommendationItem, 'id' | 'bucket' | 'sourceGroup'>,
+    recFeedback?: RecFeedback
+  ) => Promise<void>;
   setClusteringRunning: (running: boolean) => void;
   setAutoClusteringEnabled: (enabled: boolean) => void;
   setInitialized: (initialized: boolean) => void;
@@ -90,6 +133,14 @@ export interface RssStoreState {
     adapter?: PlatformAdapter
   ) => Promise<QueueResearchPaperResult>;
   reset: () => void;
+}
+
+export function isTelemetryStateEvent(event: Pick<StateEvent, 'eventType'>): boolean {
+  return (
+    event.eventType === 'rec_impression' ||
+    event.eventType === 'rec_open' ||
+    event.eventType === 'rec_feedback'
+  );
 }
 
 export function resolveEventItemId(event: Pick<StateEvent, 'itemId' | 'articleId'>): string {
@@ -300,6 +351,17 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
   digestDays: [],
   digestLoading: false,
   digestError: null,
+  blogsIndex: [],
+  weeklyBlogPosts: [],
+  activeBlogContent: null,
+  blogsLoading: false,
+  blogsError: null,
+  isRefreshingWeeklyBlogs: false,
+  recommendations: null,
+  recommendationsLoading: false,
+  discoverSourceFilter: 'both',
+  discoverBalance: 0.5,
+  discoverShuffleSeed: 0,
   ephemeralArticle: null,
   isClusteringRunning: false,
   autoClusteringEnabled: readStoredAutoClusteringEnabled(),
@@ -441,6 +503,7 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
     }),
   applyStateEvent: (event) =>
     set((state) => {
+      if (isTelemetryStateEvent(event)) return state;
       const itemId = resolveEventItemId(event);
       if (!itemId) return state;
       return {
@@ -614,6 +677,153 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
       ts: Date.now(),
     });
   },
+  loadBlogs: async (adapterArg) => {
+    const [{ getPlatformAdapter }, { loadWeeklyBlogPostsFromDisk }] = await Promise.all([
+      import('../platform'),
+      import('../services/iimBlogsService'),
+    ]);
+    const adapter = adapterArg ?? getPlatformAdapter();
+    set({ blogsLoading: true, blogsError: null });
+    try {
+      const [blogsIndex, weeklyBlogPosts] = await Promise.all([
+        adapter.readBlogsIndex(),
+        loadWeeklyBlogPostsFromDisk(adapter),
+      ]);
+      set({ blogsIndex, weeklyBlogPosts, blogsLoading: false });
+    } catch (err) {
+      set({
+        blogsLoading: false,
+        blogsError: err instanceof Error ? err.message : 'Failed to load 2IIM blogs',
+      });
+    }
+  },
+  refreshWeeklyBlogs: async (adapterArg) => {
+    const [{ getPlatformAdapter }, { syncWeeklyPosts, loadWeeklyBlogPostsFromDisk }] =
+      await Promise.all([
+        import('../platform'),
+        import('../services/iimBlogsService'),
+      ]);
+    const adapter = adapterArg ?? getPlatformAdapter();
+    set({ isRefreshingWeeklyBlogs: true, blogsError: null });
+    try {
+      const summary = await syncWeeklyPosts(adapter);
+      const weeklyBlogPosts = await loadWeeklyBlogPostsFromDisk(adapter);
+      set({
+        weeklyBlogPosts,
+        isRefreshingWeeklyBlogs: false,
+        blogsError:
+          summary.errors.length > 0
+            ? `Failed to fetch ${summary.errors.length} weekly post(s): ${summary.errors[0].error}`
+            : null,
+      });
+    } catch (err) {
+      set({
+        isRefreshingWeeklyBlogs: false,
+        blogsError: err instanceof Error ? err.message : 'Failed to refresh weekly 2IIM blogs',
+      });
+    }
+  },
+  openBlog: async (adapter, entry) => {
+    const [{ appendStateEvent }, { fetchOrLoadBlogContent, IIM_BLOGS_FEED_ID }] =
+      await Promise.all([
+        import('../services/stateManager'),
+        import('../services/iimBlogsService'),
+      ]);
+    const content = await fetchOrLoadBlogContent(adapter, entry);
+    set({ activeBlogContent: content });
+    const currentPct = get().articleStates[entry.id]?.readPercentage ?? 0;
+    if (currentPct <= 0) {
+      await appendStateEvent(adapter, {
+        itemId: entry.id,
+        articleId: entry.id,
+        feedId: IIM_BLOGS_FEED_ID,
+        readPercentage: 1,
+        isDeleted: false,
+        ts: Date.now(),
+      });
+    }
+    return content;
+  },
+  clearActiveBlog: () => set({ activeBlogContent: null }),
+  promoteBlogToSaved: async (adapter, entry) => {
+    const [{ appendStateEvent }, { IIM_BLOGS_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/iimBlogsService'),
+    ]);
+    await appendStateEvent(adapter, {
+      itemId: entry.id,
+      articleId: entry.id,
+      feedId: IIM_BLOGS_FEED_ID,
+      isSaved: true,
+      isDeleted: false,
+      ts: Date.now(),
+    });
+  },
+  hideBlog: async (adapter, id) => {
+    const [{ appendStateEvent }, { IIM_BLOGS_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/iimBlogsService'),
+    ]);
+    await appendStateEvent(adapter, {
+      itemId: id,
+      articleId: id,
+      feedId: IIM_BLOGS_FEED_ID,
+      notInterested: true,
+      isNotInterested: true,
+      ts: Date.now(),
+    });
+  },
+  undoHideBlog: async (adapter, id) => {
+    const [{ appendStateEvent }, { IIM_BLOGS_FEED_ID }] = await Promise.all([
+      import('../services/stateManager'),
+      import('../services/iimBlogsService'),
+    ]);
+    await appendStateEvent(adapter, {
+      itemId: id,
+      articleId: id,
+      feedId: IIM_BLOGS_FEED_ID,
+      notInterested: false,
+      isNotInterested: false,
+      ts: Date.now(),
+    });
+  },
+  setRecommendations: (recommendations) => set({ recommendations }),
+  loadRecommendations: async (adapterArg) => {
+    const [{ getPlatformAdapter }, { isValidRecommendationsManifest }] = await Promise.all([
+      import('../platform'),
+      import('../services/recommendationsService'),
+    ]);
+    const adapter = adapterArg ?? getPlatformAdapter();
+    set({ recommendationsLoading: true });
+    try {
+      const manifest = await adapter.readRecommendations();
+      set({
+        recommendations: isValidRecommendationsManifest(manifest) ? manifest : null,
+        recommendationsLoading: false,
+      });
+    } catch {
+      set({ recommendationsLoading: false });
+    }
+  },
+  setDiscoverSourceFilter: (discoverSourceFilter) => set({ discoverSourceFilter }),
+  setDiscoverBalance: (discoverBalance) =>
+    set({ discoverBalance: Math.max(0, Math.min(1, discoverBalance)) }),
+  shuffleDiscoverMix: () =>
+    set((state) => ({ discoverShuffleSeed: state.discoverShuffleSeed + 1 })),
+  logRecEvent: async (adapter, eventType, item, recFeedback) => {
+    const { appendStateEvent } = await import('../services/stateManager');
+    const event: StateEvent = {
+      itemId: item.id,
+      articleId: item.id,
+      feedId: item.sourceGroup === 'tdd' ? 'tdd-cat' : '2iim-blogs',
+      eventType,
+      recBucket: item.bucket,
+      recSourceGroup: item.sourceGroup,
+      ...(recFeedback ? { recFeedback } : {}),
+      ts: Date.now(),
+    };
+    await appendStateEvent(adapter, event);
+  },
   setClusteringRunning: (isClusteringRunning) => set({ isClusteringRunning }),
   setAutoClusteringEnabled: (autoClusteringEnabled) => {
     if (typeof localStorage !== 'undefined') {
@@ -664,6 +874,17 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
       digestDays: [],
       digestLoading: false,
       digestError: null,
+      blogsIndex: [],
+      weeklyBlogPosts: [],
+      activeBlogContent: null,
+      blogsLoading: false,
+      blogsError: null,
+      isRefreshingWeeklyBlogs: false,
+      recommendations: null,
+      recommendationsLoading: false,
+      discoverSourceFilter: 'both',
+      discoverBalance: 0.5,
+      discoverShuffleSeed: 0,
       ephemeralArticle: null,
       isClusteringRunning: false,
       autoClusteringEnabled: readStoredAutoClusteringEnabled(),

@@ -1,3 +1,5 @@
+import type { BlogContent, BlogIndexEntry, WeeklyBlogPost } from '../types/blogs';
+import type { RecommendationsManifest } from '../types/recommendations';
 import { computePartialSha256FromBuffer } from '../utils/hash';
 import {
   DeviceId,
@@ -247,6 +249,74 @@ export class BrowserFallbackAdapter implements PlatformAdapter {
 
   async deleteDigestFile(filename: string): Promise<void> {
     await this.deleteFile(`digests/${filename}`);
+  }
+
+  async readBlogsIndex(): Promise<BlogIndexEntry[]> {
+    const content = await this.readTextFile('blogs/index.json');
+    if (content === null) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(content);
+      return Array.isArray(parsed) ? (parsed as BlogIndexEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async readBlogItem(id: string): Promise<BlogContent | null> {
+    const content = await this.readTextFile(`blogs/items/${id}.json`);
+    if (content === null) {
+      return null;
+    }
+    try {
+      return JSON.parse(content) as BlogContent;
+    } catch {
+      return null;
+    }
+  }
+
+  async writeBlogItemAtomic(id: string, item: BlogContent): Promise<void> {
+    const tmpPath = `blogs/items/${id}.json.tmp`;
+    const finalPath = `blogs/items/${id}.json`;
+    await this.writeTextFile(tmpPath, JSON.stringify(item));
+    await this.renameFile(tmpPath, finalPath);
+  }
+
+  async listWeeklyBlogFiles(): Promise<string[]> {
+    const entries = await this.listDir('blogs/weekly');
+    return entries.filter((name) => !isIgnoredPdfEntry(name) && name.endsWith('.json'));
+  }
+
+  async readWeeklyBlogFile(name: string): Promise<WeeklyBlogPost | null> {
+    const content = await this.readTextFile(`blogs/weekly/${name}`);
+    if (content === null) {
+      return null;
+    }
+    try {
+      return JSON.parse(content) as WeeklyBlogPost;
+    } catch {
+      return null;
+    }
+  }
+
+  async writeWeeklyBlogFileAtomic(name: string, data: WeeklyBlogPost): Promise<void> {
+    const tmpPath = `blogs/weekly/${name}.tmp`;
+    const finalPath = `blogs/weekly/${name}`;
+    await this.writeTextFile(tmpPath, JSON.stringify(data));
+    await this.renameFile(tmpPath, finalPath);
+  }
+
+  async readRecommendations(): Promise<RecommendationsManifest | null> {
+    const content = await this.readTextFile('recommendations.json');
+    if (content === null) {
+      return null;
+    }
+    try {
+      return JSON.parse(content) as RecommendationsManifest;
+    } catch {
+      return null;
+    }
   }
 
   private getPdfBytes(relativePath: string): Uint8Array | null {

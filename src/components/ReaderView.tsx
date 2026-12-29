@@ -10,7 +10,10 @@ import {
   Moon,
   RotateCcw,
   Sun,
+  ThumbsDown,
+  ThumbsUp,
 } from 'lucide-react';
+import { getPlatformAdapter } from '../platform';
 import { useActiveReadingTimer } from '../hooks/useActiveReadingTimer';
 import { useReadTracker } from '../hooks/useReadTracker';
 import { useRestoreScroll } from '../hooks/useRestoreScroll';
@@ -18,7 +21,9 @@ import {
   resolveArticleTopics,
   type ResolvedArticleTopic,
 } from '../services/clusteringAlgorithm';
+import { buildRecommendationMap } from '../services/recommendationsService';
 import { useRssStore } from '../store/useRssStore';
+import type { RecFeedback } from '../types/recommendations';
 import type { Article } from '../types/rss';
 import {
   estimateRemainingMinutes,
@@ -102,6 +107,27 @@ export function ReaderView({
   const articleState = useRssStore((s) => s.articleStates[article.id]);
   const storeArticles = useRssStore((s) => s.articles);
   const clusters = useRssStore((s) => s.clusters);
+  const recommendations = useRssStore((s) => s.recommendations);
+  const logRecEvent = useRssStore((s) => s.logRecEvent);
+  const [recFeedback, setRecFeedback] = useState<RecFeedback | null>(null);
+
+  const recItem = useMemo(
+    () => buildRecommendationMap(recommendations).get(article.id) ?? null,
+    [recommendations, article.id]
+  );
+
+  useEffect(() => {
+    setRecFeedback(null);
+  }, [article.id]);
+
+  const handleRecFeedback = useCallback(
+    async (feedback: RecFeedback) => {
+      if (!recItem) return;
+      setRecFeedback(feedback);
+      await logRecEvent(getPlatformAdapter(), 'rec_feedback', recItem, feedback);
+    },
+    [logRecEvent, recItem]
+  );
   const resolvedTopic = useMemo(() => {
     if (topic !== undefined) return topic;
     const corpus = storeArticles.some((a) => a.id === article.id)
@@ -330,6 +356,52 @@ export function ReaderView({
         onBackToTop={handleBackToTop}
         className="fixed bottom-20 right-4 sm:right-6"
       />
+
+      {recItem && (
+        <section
+          aria-label="Recommendation feedback"
+          className="mx-auto mb-6 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-900/70"
+        >
+          <div>
+            <p className="font-medium text-slate-900 dark:text-slate-100">
+              {recFeedback
+                ? 'Thanks! Your Discover mix will adapt.'
+                : 'Enjoyed this pick?'}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {recItem.reason}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleRecFeedback('more')}
+              aria-pressed={recFeedback === 'more'}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                recFeedback === 'more'
+                  ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ThumbsUp className="h-3.5 w-3.5" />
+              More like this
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRecFeedback('less')}
+              aria-pressed={recFeedback === 'less'}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                recFeedback === 'less'
+                  ? 'border-rose-400 bg-rose-50 text-rose-800 dark:border-rose-600 dark:bg-rose-950/60 dark:text-rose-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ThumbsDown className="h-3.5 w-3.5" />
+              Less like this
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Bottom Action Bar */}
       <footer className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">

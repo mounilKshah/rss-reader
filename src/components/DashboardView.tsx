@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Compass,
   FileText,
   Flame,
   Search,
@@ -65,6 +66,7 @@ export function DashboardView({ onOpenItem, initialDate }: DashboardViewProps) {
   const pdfs = useRssStore((s) => s.pdfs);
   const feeds = useRssStore((s) => s.feeds);
   const articleStates = useRssStore((s) => s.articleStates);
+  const recommendations = useRssStore((s) => s.recommendations);
 
   const todayInfo = useMemo(() => {
     const now = initialDate ?? new Date();
@@ -558,6 +560,83 @@ export function DashboardView({ onOpenItem, initialDate }: DashboardViewProps) {
           )}
         </div>
       </section>
+
+      {recommendations && (
+        <section
+          aria-label="Discovery Health"
+          className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Compass className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Discovery Health
+              </h2>
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Model updated{' '}
+              {recommendations.modelUpdatedAt > 0
+                ? formatRelativeTime(recommendations.modelUpdatedAt)
+                : 'never'}
+              {' · '}
+              {recommendations.feedbackEventCount} signals
+            </span>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Bucket Engagement
+              </p>
+              <div className="space-y-1.5 text-xs">
+                {(
+                  [
+                    ['core', 'For You'],
+                    ['adjacent', 'Adjacent'],
+                    ['explore', 'Try New'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const m = recommendations.bucketMetrics?.[key] ?? { shown: 0, engaged: 0 };
+                  const pct = m.shown > 0 ? Math.round((m.engaged / m.shown) * 100) : 0;
+                  return (
+                    <div key={key} className="flex items-center justify-between">
+                      <span className="text-slate-700 dark:text-slate-300">{label}</span>
+                      <span className="tabular-nums text-slate-500 dark:text-slate-400">
+                        {m.engaged}/{m.shown} ({pct}%)
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Source Balance
+              </p>
+              <div className="space-y-1.5 text-xs">
+                {(
+                  [
+                    ['2iim', '2IIM Blogs'],
+                    ['tdd', 'tdd.cat Digest'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const m = recommendations.sourceMetrics?.[key] ?? { shown: 0, engaged: 0 };
+                  const pct = m.shown > 0 ? Math.round((m.engaged / m.shown) * 100) : 0;
+                  return (
+                    <div key={key} className="flex items-center justify-between">
+                      <span className="text-slate-700 dark:text-slate-300">{label}</span>
+                      <span className="tabular-nums text-slate-500 dark:text-slate-400">
+                        {m.engaged}/{m.shown} ({pct}%)
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

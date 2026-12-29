@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.readingapp.rec.retrain</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>scripts/recommendations.py</string>
+    <string>--sync-root</string>
+    <string>__SYNC_ROOT__</string>
+    <string>--mode</string>
+    <string>retrain</string>
+  </array>
+  <key>WatchPaths</key>
+  <array>
+    <string>__SYNC_ROOT__/state</string>
+  </array>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+</dict>
+</plist>

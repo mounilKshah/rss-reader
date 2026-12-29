@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Sparkles } from 'lucide-react';
 import { getPlatformAdapter } from '../platform';
+import { buildRecommendationMap } from '../services/recommendationsService';
 import { GENERIC_LINK_TITLE_RE } from '../services/tddDigestService';
 import { useRssStore } from '../store/useRssStore';
 import type { DigestItem } from '../types/digest';
@@ -40,6 +41,7 @@ export function DigestTab({ onOpenArticle }: DigestTabProps) {
   const digestLoading = useRssStore((s) => s.digestLoading);
   const digestError = useRssStore((s) => s.digestError);
   const articleStates = useRssStore((s) => s.articleStates);
+  const recommendations = useRssStore((s) => s.recommendations);
   const loadDigestsFromDisk = useRssStore((s) => s.loadDigestsFromDisk);
   const refreshTddDigest = useRssStore((s) => s.refreshTddDigest);
   const readDigestItem = useRssStore((s) => s.readDigestItem);
@@ -47,6 +49,7 @@ export function DigestTab({ onOpenArticle }: DigestTabProps) {
   const hideDigestItem = useRssStore((s) => s.hideDigestItem);
   const undoHideDigestItem = useRssStore((s) => s.undoHideDigestItem);
 
+  const [sortMode, setSortMode] = useState<'date' | 'recommended'>('date');
   const [loadingItemId, setLoadingItemId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [hiddenToast, setHiddenToast] = useState<{ itemId: string; title: string } | null>(null);
@@ -65,18 +68,31 @@ export function DigestTab({ onOpenArticle }: DigestTabProps) {
     };
   }, []);
 
+  const recMap = useMemo(() => buildRecommendationMap(recommendations), [recommendations]);
+
   const visibleDays = useMemo(() => {
     return digestDays
-      .map((day) => ({
-        ...day,
-        items: day.items.filter(
+      .map((day) => {
+        const items = day.items.filter(
           (item) =>
             !articleStates[item.id]?.digestHidden &&
             !GENERIC_LINK_TITLE_RE.test(item.title.trim())
-        ),
-      }))
+        );
+        if (sortMode === 'recommended') {
+          items.sort((a, b) => {
+            const sa = recMap.get(a.id)?.score ?? -Infinity;
+            const sb = recMap.get(b.id)?.score ?? -Infinity;
+            if (sa !== sb) return sb - sa;
+            return a.position - b.position;
+          });
+        }
+        return {
+          ...day,
+          items,
+        };
+      })
       .filter((day) => day.items.length > 0);
-  }, [digestDays, articleStates]);
+  }, [digestDays, articleStates, sortMode, recMap]);
 
   const handleRefresh = useCallback(() => {
     setActionError(null);
@@ -149,15 +165,48 @@ export function DigestTab({ onOpenArticle }: DigestTabProps) {
           <span className="text-xs text-slate-500 dark:text-slate-400">Last 7 days</span>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={digestLoading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${digestLoading ? 'animate-spin' : ''}`} />
-          {digestLoading ? 'Refreshing…' : 'Refresh Digest'}
-        </button>
+        <div className="flex items-center gap-2">
+          {recommendations && (
+            <div
+              role="group"
+              aria-label="Digest sort order"
+              className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-slate-950"
+            >
+              <button
+                type="button"
+                onClick={() => setSortMode('date')}
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  sortMode === 'date'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                By Date
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortMode('recommended')}
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  sortMode === 'recommended'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Recommended
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={digestLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${digestLoading ? 'animate-spin' : ''}`} />
+            {digestLoading ? 'Refreshing…' : 'Refresh Digest'}
+          </button>
+        </div>
       </div>
 
       {(digestError || actionError) && (
@@ -210,6 +259,7 @@ export function DigestTab({ onOpenArticle }: DigestTabProps) {
                     isSaved={Boolean(articleStates[item.id]?.isSaved)}
                     readPercentage={articleStates[item.id]?.readPercentage ?? 0}
                     isLoading={loadingItemId === item.id}
+                    isTopPick={recMap.has(item.id)}
                     onRead={() => void handleRead(item)}
                     onSave={() => void handleSave(item)}
                     onNotInterested={() => void handleHideWithUndo(item)}

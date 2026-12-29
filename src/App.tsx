@@ -4,7 +4,9 @@ import {
   BarChart3,
   Bookmark,
   BookOpen,
+  Compass,
   Inbox,
+  Library,
   Moon,
   RefreshCw,
   Rss,
@@ -12,8 +14,10 @@ import {
   Sun,
 } from 'lucide-react';
 import { ArticleList, ArticleViewTab } from './components/ArticleList';
+import { BlogsTab } from './components/BlogsTab';
 import { DashboardView } from './components/DashboardView';
 import { DigestTab } from './components/DigestTab';
+import { DiscoverTab } from './components/DiscoverTab';
 import { FeedManager } from './components/FeedManager';
 import {
   AuthorOption,
@@ -30,6 +34,7 @@ import { useAppLifecycle } from './hooks/useAppLifecycle';
 import { useArticleActions } from './hooks/useArticleActions';
 import { CapacitorPlatformAdapter, getPlatformAdapter } from './platform';
 import { MANUAL_FEED_ID } from './services/articleSaver';
+import { blogContentToArticle, IIM_BLOGS_FEED_ID } from './services/iimBlogsService';
 import { TDD_FEED_ID } from './services/tddDigestService';
 import { resolveArticleTopics } from './services/clusteringAlgorithm';
 import {
@@ -51,7 +56,7 @@ import { useRssStore } from './store/useRssStore';
 import { PAPER_FEED_ID, PAPER_SOURCE_NAME, type FeedItem } from './types/rss';
 import { normalizeAuthor } from './utils/format';
 
-type AppTab = ArticleViewTab | 'digest' | 'feeds' | 'dashboard';
+type AppTab = ArticleViewTab | 'discover' | 'digest' | 'blogs' | 'feeds' | 'dashboard';
 
 const THEME_STORAGE_KEY = 'rss_theme';
 
@@ -88,6 +93,8 @@ export function App() {
   const clusters = useRssStore((s) => s.clusters);
   const ephemeralArticle = useRssStore((s) => s.ephemeralArticle);
   const clearEphemeralArticle = useRssStore((s) => s.clearEphemeralArticle);
+  const activeBlogContent = useRssStore((s) => s.activeBlogContent);
+  const clearActiveBlog = useRssStore((s) => s.clearActiveBlog);
   const isClusteringRunning = useRssStore((s) => s.isClusteringRunning);
   const isInitialized = useRssStore((s) => s.isInitialized);
 
@@ -437,7 +444,7 @@ export function App() {
       const isDeleted = state?.isDeleted ?? false;
 
       if (!isArchived && !isNotInterested && !isDeleted) {
-        if (article.feedId !== TDD_FEED_ID) {
+        if (article.feedId !== TDD_FEED_ID && article.feedId !== IIM_BLOGS_FEED_ID) {
           inbox.push(entry);
           inboxCounts.set(article.feedId, (inboxCounts.get(article.feedId) ?? 0) + 1);
         }
@@ -631,11 +638,14 @@ export function App() {
 
   const selectedArticle = useMemo(() => {
     if (selectedItem?.type !== 'article') return null;
+    if (activeBlogContent?.id === selectedItem.id) {
+      return blogContentToArticle(activeBlogContent);
+    }
     return (
       articles.find((a) => a.id === selectedItem.id) ??
       (ephemeralArticle?.id === selectedItem.id ? ephemeralArticle : null)
     );
-  }, [articles, ephemeralArticle, selectedItem]);
+  }, [articles, activeBlogContent, ephemeralArticle, selectedItem]);
 
   const isSelectedArticleEphemeral = Boolean(
     selectedArticle &&
@@ -701,6 +711,9 @@ export function App() {
           if (isSelectedArticleEphemeral) {
             clearEphemeralArticle();
           }
+          if (activeBlogContent?.id === selectedArticle.id) {
+            clearActiveBlog();
+          }
           setSelectedItem(null);
         }}
         onSelectTopic={(topicId) => {
@@ -748,7 +761,9 @@ export function App() {
     count?: number;
   }> = [
     { id: 'inbox', label: 'Inbox', icon: Inbox, count: inboxItems.length },
+    { id: 'discover', label: 'Discover', icon: Compass },
     { id: 'digest', label: 'Digest', icon: Sparkles },
+    { id: 'blogs', label: 'Blogs', icon: Library },
     { id: 'in_progress', label: 'In Progress', icon: BookOpen, count: inProgressItems.length },
     { id: 'saved', label: 'Saved', icon: Bookmark, count: savedItems.length },
     { id: 'archived', label: 'Archived', icon: Archive },
@@ -881,8 +896,20 @@ export function App() {
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Loading Syncthing library…
           </div>
+        ) : activeTab === 'discover' ? (
+          <DiscoverTab
+            onOpenArticle={(article) => {
+              setSelectedItem({ type: 'article', id: article.id });
+            }}
+          />
         ) : activeTab === 'digest' ? (
           <DigestTab
+            onOpenArticle={(article) => {
+              setSelectedItem({ type: 'article', id: article.id });
+            }}
+          />
+        ) : activeTab === 'blogs' ? (
+          <BlogsTab
             onOpenArticle={(article) => {
               setSelectedItem({ type: 'article', id: article.id });
             }}

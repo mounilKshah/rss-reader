@@ -1,3 +1,6 @@
+import type { BlogContent, BlogIndexEntry, WeeklyBlogPost } from '../types/blogs';
+import type { RecommendationsManifest } from '../types/recommendations';
+
 export interface HttpResponse {
   status: number;
   body: string;
@@ -50,6 +53,13 @@ export interface PlatformAdapter {
   readDigestFile(filename: string): Promise<string>;
   writeDigestFileAtomic(filename: string, content: string): Promise<void>;
   deleteDigestFile(filename: string): Promise<void>;
+  readBlogsIndex(): Promise<BlogIndexEntry[]>;
+  readBlogItem(id: string): Promise<BlogContent | null>;
+  writeBlogItemAtomic(id: string, item: BlogContent): Promise<void>;
+  listWeeklyBlogFiles(): Promise<string[]>;
+  readWeeklyBlogFile(name: string): Promise<WeeklyBlogPost | null>;
+  writeWeeklyBlogFileAtomic(name: string, data: WeeklyBlogPost): Promise<void>;
+  readRecommendations(): Promise<RecommendationsManifest | null>;
   listPdfFiles(): Promise<PdfFileEntry[]>;
   computePartialSha256(absoluteUri: string, fileSize: number): Promise<string>;
   getPdfStreamUrl(absoluteUri: string): string;

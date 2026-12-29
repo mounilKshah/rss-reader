@@ -14,6 +14,8 @@ import {
   writeTextFile,
 } from '@tauri-apps/plugin-fs';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
+import type { BlogContent, BlogIndexEntry, WeeklyBlogPost } from '../types/blogs';
+import type { RecommendationsManifest } from '../types/recommendations';
 import {
   ExportTextFileResult,
   HttpResponse,
@@ -191,6 +193,81 @@ export class TauriPlatformAdapter implements PlatformAdapter {
 
   async deleteDigestFile(filename: string): Promise<void> {
     await this.deleteFile(`digests/${filename}`);
+  }
+
+  async readBlogsIndex(): Promise<BlogIndexEntry[]> {
+    const content = await this.readTextFile('blogs/index.json');
+    if (content === null) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(content);
+      return Array.isArray(parsed) ? (parsed as BlogIndexEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async readBlogItem(id: string): Promise<BlogContent | null> {
+    const content = await this.readTextFile(`blogs/items/${id}.json`);
+    if (content === null) {
+      return null;
+    }
+    try {
+      return JSON.parse(content) as BlogContent;
+    } catch {
+      return null;
+    }
+  }
+
+  async writeBlogItemAtomic(id: string, item: BlogContent): Promise<void> {
+    const tmpPath = `blogs/items/${id}.json.tmp`;
+    const finalPath = `blogs/items/${id}.json`;
+    await this.writeTextFile(tmpPath, JSON.stringify(item));
+    await this.renameFile(tmpPath, finalPath);
+  }
+
+  async listWeeklyBlogFiles(): Promise<string[]> {
+    const dirPath = await this.resolvePath('blogs/weekly');
+    if (!(await exists(dirPath))) {
+      await mkdir(dirPath, { recursive: true });
+      return [];
+    }
+    const entries = await readDir(dirPath);
+    return entries
+      .map((entry) => entry.name)
+      .filter((name) => !isIgnoredPdfEntry(name) && name.endsWith('.json'));
+  }
+
+  async readWeeklyBlogFile(name: string): Promise<WeeklyBlogPost | null> {
+    const content = await this.readTextFile(`blogs/weekly/${name}`);
+    if (content === null) {
+      return null;
+    }
+    try {
+      return JSON.parse(content) as WeeklyBlogPost;
+    } catch {
+      return null;
+    }
+  }
+
+  async writeWeeklyBlogFileAtomic(name: string, data: WeeklyBlogPost): Promise<void> {
+    const tmpPath = `blogs/weekly/${name}.tmp`;
+    const finalPath = `blogs/weekly/${name}`;
+    await this.writeTextFile(tmpPath, JSON.stringify(data));
+    await this.renameFile(tmpPath, finalPath);
+  }
+
+  async readRecommendations(): Promise<RecommendationsManifest | null> {
+    const content = await this.readTextFile('recommendations.json');
+    if (content === null) {
+      return null;
+    }
+    try {
+      return JSON.parse(content) as RecommendationsManifest;
+    } catch {
+      return null;
+    }
   }
 
   private async ensureAssetScopeForPdfs(pdfsDir: string): Promise<void> {
