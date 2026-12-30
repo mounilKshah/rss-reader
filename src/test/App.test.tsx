@@ -96,7 +96,8 @@ describe('App Milestone 2 Reader, Feeds & State Flow', () => {
     });
 
     // Navigate to Inbox and see the fetched article
-    fireEvent.click(screen.getByRole('button', { name: /Inbox/ }));
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: /Inbox/ }));
     expect(screen.getByText('Building Local-First Apps')).toBeInTheDocument();
 
     // Open Reader View
@@ -118,15 +119,31 @@ describe('App Milestone 2 Reader, Feeds & State Flow', () => {
       expect(log).toContain('"isArchived":true');
     });
 
-    // Return to list; article should no longer be in Inbox, should appear in Saved and Archived
+    // Return to list; article should no longer be in Inbox, should appear in Saved and in Feeds -> Archived
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     expect(screen.getByText('Inbox zero')).toBeInTheDocument();
 
-    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
-    fireEvent.click(within(nav).getByRole('button', { name: /Saved/ }));
+    const navAfterBack = screen.getByRole('navigation', { name: 'Primary navigation' });
+    expect(within(navAfterBack).queryByRole('button', { name: /Archived/ })).not.toBeInTheDocument();
+    expect(within(navAfterBack).queryByRole('button', { name: /Discover/ })).not.toBeInTheDocument();
+    expect(within(navAfterBack).queryByRole('button', { name: /Digest/ })).not.toBeInTheDocument();
+    expect(within(navAfterBack).queryByRole('button', { name: /Blogs/ })).not.toBeInTheDocument();
+
+    const inboxNav = screen.getByRole('navigation', { name: 'Inbox sections' });
+    expect(within(inboxNav).getByRole('button', { name: /Inbox/ })).toHaveAttribute('aria-current', 'page');
+    expect(within(inboxNav).getByRole('button', { name: 'Discover' })).toBeInTheDocument();
+    expect(within(inboxNav).getByRole('button', { name: 'Digest' })).toBeInTheDocument();
+    expect(within(inboxNav).getByRole('button', { name: 'Blogs' })).toBeInTheDocument();
+
+    fireEvent.click(within(navAfterBack).getByRole('button', { name: /Saved/ }));
     expect(screen.getByText('Building Local-First Apps')).toBeInTheDocument();
 
-    fireEvent.click(within(nav).getByRole('button', { name: /Archived/ }));
+    fireEvent.click(within(navAfterBack).getByRole('button', { name: /Feeds/ }));
+    const archivedToggle = screen.getByRole('button', { name: /Archived \(1\)/ });
+    expect(archivedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Building Local-First Apps')).not.toBeInTheDocument();
+    fireEvent.click(archivedToggle);
+    expect(archivedToggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('Building Local-First Apps')).toBeInTheDocument();
   });
 
@@ -410,10 +427,27 @@ describe('App Milestone 2 Reader, Feeds & State Flow', () => {
       });
     });
 
-    // 4. Archived -> Back button
-    await simulateReadingScrollAndVerifyTopOnExit(/Archived/, 'Archived Scroll Article', () => {
-      fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    // 4. Feeds -> Archived (collapsed by default) -> Back button
+    const navForArchived = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(navForArchived).getByRole('button', { name: /Feeds/ }));
+    const archivedToggle = screen.getByRole('button', { name: /Archived \(1\)/ });
+    expect(archivedToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(archivedToggle);
+    expect(screen.getByText('Archived Scroll Article')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Archived Scroll Article'));
+    await waitFor(() => {
+      expect(screen.getByTestId('reader-content')).toBeInTheDocument();
     });
+    scrollToSpy.mockClear();
+    document.documentElement.scrollTop = 1400;
+    document.body.scrollTop = 1400;
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('reader-content')).not.toBeInTheDocument();
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'instant' });
+    expect(document.documentElement.scrollTop).toBe(0);
+    expect(document.body.scrollTop).toBe(0);
 
     // 5. Exiting via topic pill inside ReaderView
     await simulateReadingScrollAndVerifyTopOnExit(/Inbox/, 'Inbox Scroll Article', () => {

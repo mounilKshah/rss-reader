@@ -760,8 +760,11 @@ describe('Milestone 4: macOS Topic Clustering (bge-base-en-v1.5 + Mean-Centered 
     const savedCard = screen.getByText('Kubernetes Autoscaling Policies').closest('article')!;
     expect(within(savedCard).getByTitle(/^Filter by topic /)).toHaveTextContent(/Kubernetes/i);
 
-    // Archived shows topic on archived article panel
-    fireEvent.click(within(nav).getByRole('button', { name: /Archived/ }));
+    // Archived shows topic on archived article panel inside Feeds -> Archived dropdown
+    fireEvent.click(within(nav).getByRole('button', { name: /Feeds/ }));
+    const archivedToggle = screen.getByRole('button', { name: /Archived \(1\)/ });
+    expect(archivedToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(archivedToggle);
     const archivedCard = screen.getByText('PostgreSQL Vacuum Tuning').closest('article')!;
     expect(within(archivedCard).getByTitle(/^Filter by topic /)).toHaveTextContent(/PostgreSQL/i);
 

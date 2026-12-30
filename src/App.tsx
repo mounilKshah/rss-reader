@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
   BarChart3,
   Bookmark,
   BookOpen,
@@ -56,7 +55,8 @@ import { useRssStore } from './store/useRssStore';
 import { PAPER_FEED_ID, PAPER_SOURCE_NAME, type FeedItem } from './types/rss';
 import { normalizeAuthor } from './utils/format';
 
-type AppTab = ArticleViewTab | 'discover' | 'digest' | 'blogs' | 'feeds' | 'dashboard';
+type AppTab = Exclude<ArticleViewTab, 'archived'> | 'feeds' | 'dashboard';
+type InboxSubTab = 'inbox' | 'discover' | 'digest' | 'blogs';
 
 const THEME_STORAGE_KEY = 'rss_theme';
 
@@ -99,6 +99,7 @@ export function App() {
   const isInitialized = useRssStore((s) => s.isInitialized);
 
   const [activeTab, setActiveTab] = useState<AppTab>('inbox');
+  const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>('inbox');
   const [inboxMode, setInboxMode] = useState<'chronological' | 'clustered'>('chronological');
   const [selectedItem, setSelectedItem] = useState<{ type: 'article' | 'pdf'; id: string } | null>(
     null
@@ -216,12 +217,16 @@ export function App() {
       setSelectedItem(null);
       return true;
     }
+    if (activeTab === 'inbox' && inboxSubTab !== 'inbox') {
+      setInboxSubTab('inbox');
+      return true;
+    }
     if (activeTab !== 'inbox') {
       setActiveTab('inbox');
       return true;
     }
     return false;
-  }, [selectedItem, activeTab]);
+  }, [selectedItem, activeTab, inboxSubTab]);
 
   useAppLifecycle({ onBackButton: handleBackNavigation });
 
@@ -512,9 +517,8 @@ export function App() {
     if (activeTab === 'inbox') return inboxItems;
     if (activeTab === 'in_progress') return inProgressItems;
     if (activeTab === 'saved') return savedItems;
-    if (activeTab === 'archived') return archivedItems;
     return [];
-  }, [activeTab, inboxItems, inProgressItems, savedItems, archivedItems]);
+  }, [activeTab, inboxItems, inProgressItems, savedItems]);
 
   const articleTopicMap = useMemo(
     () => resolveArticleTopics(articles, clusters),
@@ -761,14 +765,22 @@ export function App() {
     count?: number;
   }> = [
     { id: 'inbox', label: 'Inbox', icon: Inbox, count: inboxItems.length },
+    { id: 'in_progress', label: 'In Progress', icon: BookOpen, count: inProgressItems.length },
+    { id: 'saved', label: 'Saved', icon: Bookmark, count: savedItems.length },
+    { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
+    { id: 'feeds', label: 'Feeds', icon: Rss, count: feeds.length },
+  ];
+
+  const inboxSubTabs: Array<{
+    id: InboxSubTab;
+    label: string;
+    icon: typeof Inbox;
+    count?: number;
+  }> = [
+    { id: 'inbox', label: 'Inbox', icon: Inbox, count: inboxItems.length },
     { id: 'discover', label: 'Discover', icon: Compass },
     { id: 'digest', label: 'Digest', icon: Sparkles },
     { id: 'blogs', label: 'Blogs', icon: Library },
-    { id: 'in_progress', label: 'In Progress', icon: BookOpen, count: inProgressItems.length },
-    { id: 'saved', label: 'Saved', icon: Bookmark, count: savedItems.length },
-    { id: 'archived', label: 'Archived', icon: Archive },
-    { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
-    { id: 'feeds', label: 'Feeds', icon: Rss, count: feeds.length },
   ];
 
   return (
@@ -896,24 +908,6 @@ export function App() {
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Loading Syncthing library…
           </div>
-        ) : activeTab === 'discover' ? (
-          <DiscoverTab
-            onOpenArticle={(article) => {
-              setSelectedItem({ type: 'article', id: article.id });
-            }}
-          />
-        ) : activeTab === 'digest' ? (
-          <DigestTab
-            onOpenArticle={(article) => {
-              setSelectedItem({ type: 'article', id: article.id });
-            }}
-          />
-        ) : activeTab === 'blogs' ? (
-          <BlogsTab
-            onOpenArticle={(article) => {
-              setSelectedItem({ type: 'article', id: article.id });
-            }}
-          />
         ) : activeTab === 'dashboard' ? (
           <DashboardView
             onOpenItem={(itemType, itemId) => setSelectedItem({ type: itemType, id: itemId })}
@@ -923,10 +917,134 @@ export function App() {
             feeds={feeds}
             articleCountsByFeed={articleCountsByFeed}
             inboxCountsByFeed={inboxCountsByFeed}
+            archivedItems={archivedItems}
+            articleTopics={articleTopicMap}
             isRefreshing={isRefreshing}
             onRefreshAll={handleRefreshAll}
             onOpenArticle={(articleId) => setSelectedItem({ type: 'article', id: articleId })}
+            onSelectItem={(item) => setSelectedItem({ type: item.type, id: item.id })}
+            onToggleSave={(item) => void toggleSave(item)}
+            onToggleArchive={(item) => void toggleArchive(item)}
+            onToggleNotInterested={(item) => void toggleNotInterested(item)}
+            onResetProgress={(item) => void resetProgress(item)}
+            onToggleTopicFilter={(topicId) => {
+              handleToggleTopicFilter(topicId);
+              setActiveTab('inbox');
+              setInboxSubTab('inbox');
+            }}
           />
+        ) : activeTab === 'inbox' ? (
+          <div className="space-y-4">
+            <nav
+              aria-label="Inbox sections"
+              className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 pb-2 dark:border-slate-800"
+            >
+              {inboxSubTabs.map((subTab) => {
+                const Icon = subTab.icon;
+                const isActive = inboxSubTab === subTab.id;
+                return (
+                  <button
+                    key={subTab.id}
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => setInboxSubTab(subTab.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+                      isActive
+                        ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-900'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {subTab.label}
+                    {typeof subTab.count === 'number' && subTab.count > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                          isActive
+                            ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200'
+                            : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {subTab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {inboxSubTab === 'discover' ? (
+              <DiscoverTab
+                onOpenArticle={(article) => {
+                  setSelectedItem({ type: 'article', id: article.id });
+                }}
+              />
+            ) : inboxSubTab === 'digest' ? (
+              <DigestTab
+                onOpenArticle={(article) => {
+                  setSelectedItem({ type: 'article', id: article.id });
+                }}
+              />
+            ) : inboxSubTab === 'blogs' ? (
+              <BlogsTab
+                onOpenArticle={(article) => {
+                  setSelectedItem({ type: 'article', id: article.id });
+                }}
+              />
+            ) : (
+              <div className="space-y-4">
+                <FilterBar
+                  sources={sourceOptions}
+                  authors={authorOptions}
+                  topics={topicOptions}
+                  filter={viewFilter}
+                  showTypeFilter={pdfs.length > 0 || articles.length > 0}
+                  onChangeType={handleChangeTypeFilter}
+                  onToggleFeed={handleToggleFeedFilter}
+                  onToggleAuthor={handleToggleAuthorFilter}
+                  onToggleTopic={handleToggleTopicFilter}
+                  onClearAll={handleClearFilters}
+                />
+                <ArticleList
+                  view="inbox"
+                  items={filteredItems}
+                  feeds={feeds}
+                  feedsCount={feeds.length}
+                  pdfsCount={pdfs.length}
+                  inboxCountsByFeed={inboxCountsByFeed}
+                  clusters={clusters}
+                  articleTopics={articleTopicMap}
+                  canControlClustering={isMacClusteringSupported(getPlatformAdapter())}
+                  isClusteringRunning={isClusteringRunning}
+                  onStartClustering={() =>
+                    void runMacClustering(getPlatformAdapter(), { manual: true }).catch((err) => {
+                      setRefreshBanner(err instanceof Error ? err.message : 'Clustering failed');
+                    })
+                  }
+                  onRedoClustering={() => void handleRedoClustering()}
+                  onStopClustering={() => {
+                    stopMacClustering();
+                  }}
+                  onDeleteAllClusters={() => void handleDeleteAllClusters()}
+                  inboxMode={inboxMode}
+                  onChangeInboxMode={handleChangeInboxMode}
+                  filter={viewFilter}
+                  onToggleFeedFilter={handleToggleFeedFilter}
+                  onToggleAuthorFilter={handleToggleAuthorFilter}
+                  onToggleTopicFilter={handleToggleTopicFilter}
+                  onClearFilters={handleClearFilters}
+                  onClearFeedInbox={handleClearFeedInbox}
+                  selectedItemId={selectedItem?.id ?? null}
+                  onSelectItem={(item) => setSelectedItem({ type: item.type, id: item.id })}
+                  onToggleSave={(item) => void toggleSave(item)}
+                  onToggleArchive={(item) => void toggleArchive(item)}
+                  onToggleNotInterested={(item) => void toggleNotInterested(item)}
+                  onResetProgress={(item) => void resetProgress(item)}
+                  onDeleteArticle={(item) => void handleDeleteArticle(item)}
+                  onOpenFeeds={() => setActiveTab('feeds')}
+                />
+              </div>
+            )}
+          </div>
         ) : (
           <div className="space-y-4">
             <FilterBar

@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   BookmarkPlus,
   CheckCircle2,
   ChevronDown,
@@ -93,9 +94,12 @@ import {
   PAPER_FEED_ID,
   PAPER_SOURCE_NAME,
   type Feed,
+  type FeedItem,
 } from '../types/rss';
+import type { ResolvedArticleTopic } from '../services/clusteringAlgorithm';
 import { formatRelativeTime } from '../utils/format';
 import { isSafeHttpUrl } from '../utils/sanitize';
+import { ArticleList } from './ArticleList';
 import { OpmlImportModal } from './OpmlImportModal';
 
 const SAMPLE_FEEDS = ['https://arpitbhayani.me/rss.xml', 'https://tdd.cat/rss.xml'];
@@ -104,18 +108,34 @@ interface FeedManagerProps {
   feeds: Feed[];
   articleCountsByFeed: Map<string, number>;
   inboxCountsByFeed?: Map<string, number>;
+  archivedItems?: FeedItem[];
+  articleTopics?: Map<string, ResolvedArticleTopic>;
   isRefreshing: boolean;
   onRefreshAll: () => Promise<void>;
   onOpenArticle?: (articleId: string) => void;
+  onSelectItem?: (item: FeedItem) => void;
+  onToggleSave?: (item: FeedItem) => void;
+  onToggleArchive?: (item: FeedItem) => void;
+  onToggleNotInterested?: (item: FeedItem) => void;
+  onResetProgress?: (item: Extract<FeedItem, { type: 'article' }>) => void;
+  onToggleTopicFilter?: (topicId: string) => void;
 }
 
 export function FeedManager({
   feeds,
   articleCountsByFeed,
   inboxCountsByFeed,
+  archivedItems = [],
+  articleTopics,
   isRefreshing,
   onRefreshAll,
   onOpenArticle,
+  onSelectItem,
+  onToggleSave,
+  onToggleArchive,
+  onToggleNotInterested,
+  onResetProgress,
+  onToggleTopicFilter,
 }: FeedManagerProps) {
   const deviceId = useRssStore((s) => s.deviceId);
   const syncRoot = useRssStore((s) => s.syncRoot);
@@ -161,6 +181,7 @@ export function FeedManager({
   useEffect(() => {
     setCustomRootInput(syncRoot);
   }, [syncRoot]);
+  const [showArchived, setShowArchived] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [isVerifyingFs, setIsVerifyingFs] = useState(false);
   const [fsResult, setFsResult] = useState<AdapterVerificationResult | null>(null);
@@ -1321,6 +1342,66 @@ export function FeedManager({
               );
             })}
           </ul>
+        )}
+      </section>
+
+      {/* Archived Items (Default Collapsed Dropdown) */}
+      <section
+        id="feed-archived-section"
+        aria-label="Archived"
+        className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <button
+          type="button"
+          aria-expanded={showArchived}
+          aria-controls="feed-archived-panel"
+          onClick={() => setShowArchived((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 text-left"
+        >
+          <div>
+            <div className="flex items-center gap-2">
+              <Archive className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Archived ({archivedItems.length})
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Archived articles and PDFs kept for later reference.
+            </p>
+          </div>
+          {showArchived ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+          )}
+        </button>
+
+        {showArchived && (
+          <div id="feed-archived-panel" className="mt-4">
+            <ArticleList
+              view="archived"
+              items={archivedItems}
+              feeds={feeds}
+              feedsCount={feeds.length}
+              clusters={clusters}
+              articleTopics={articleTopics}
+              inboxMode="chronological"
+              onChangeInboxMode={() => {}}
+              onSelectItem={(item) => {
+                if (onSelectItem) {
+                  onSelectItem(item);
+                } else if (item.type === 'article' && onOpenArticle) {
+                  onOpenArticle(item.id);
+                }
+              }}
+              onToggleSave={(item) => onToggleSave?.(item)}
+              onToggleArchive={(item) => onToggleArchive?.(item)}
+              onToggleNotInterested={(item) => onToggleNotInterested?.(item)}
+              onResetProgress={onResetProgress}
+              onToggleTopicFilter={onToggleTopicFilter}
+              onOpenFeeds={() => {}}
+            />
+          </div>
         )}
       </section>
 
