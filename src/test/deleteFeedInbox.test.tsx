@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { resetPlatformAdapterForTests } from '../platform';
@@ -275,8 +275,11 @@ describe('Delete all inbox articles for a subscribed feed (preserve Saved only)'
     expect(screen.queryByText('Alpha In Progress Article')).not.toBeInTheDocument();
     expect(screen.queryByText('Alpha Saved Article')).not.toBeInTheDocument();
 
-    // Archive: none of the deleted articles moved into Archive
-    fireEvent.click(screen.getByRole('button', { name: /^Archive/i }));
+    // Archive (inside Feeds dropdown): none of the deleted articles moved into Archive
+    fireEvent.click(screen.getByRole('button', { name: /^Feeds/i }));
+    const archivedToggle = screen.getByRole('button', { name: /^Archived \(/i });
+    expect(archivedToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(archivedToggle);
     expect(screen.queryByText('Alpha Unread Article')).not.toBeInTheDocument();
     expect(screen.queryByText('Alpha Saved Article')).not.toBeInTheDocument();
 
@@ -285,7 +288,8 @@ describe('Delete all inbox articles for a subscribed feed (preserve Saved only)'
     expect(screen.getByText('Alpha Saved Article')).toBeInTheDocument();
 
     // Also verify contextual Delete Inbox button inside Inbox when filtering by Feed Beta
-    fireEvent.click(screen.getByRole('button', { name: /^Inbox/i }));
+    const navForBeta = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(navForBeta).getByRole('button', { name: /^Inbox/i }));
     fireEvent.click(screen.getByTitle('Filter by Feed Beta'));
     fireEvent.click(screen.getByRole('button', { name: /Delete Feed Beta Inbox \(1\)/i }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm Delete \(1\)/i }));
@@ -416,7 +420,10 @@ describe('Delete all inbox articles for a subscribed feed (preserve Saved only)'
     fireEvent.click(screen.getByRole('button', { name: /^In Progress/i }));
     expect(screen.getByText('Nothing in progress')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Archive/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Feeds/i }));
+    const archivedToggleAfterClear = screen.getByRole('button', { name: /^Archived \(0\)/i });
+    expect(archivedToggleAfterClear).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(archivedToggleAfterClear);
     expect(screen.getByText('Archive is empty')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Saved/i }));
