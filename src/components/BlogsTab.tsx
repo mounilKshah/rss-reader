@@ -60,6 +60,7 @@ export function BlogsTab({ onOpenArticle }: BlogsTabProps) {
   const [shuffleSeed, setShuffleSeed] = useState(0);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [hiddenToast, setHiddenToast] = useState<{ id: string; title: string } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -104,10 +105,13 @@ export function BlogsTab({ onOpenArticle }: BlogsTabProps) {
   const handleSave = useCallback(
     async (entry: BlogIndexEntry | WeeklyBlogLink) => {
       setActionError(null);
+      setSavingId(entry.id);
       try {
         await promoteBlogToSaved(getPlatformAdapter(), entry);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : `Failed to save ${entry.title}`);
+      } finally {
+        setSavingId((curr) => (curr === entry.id ? null : curr));
       }
     },
     [promoteBlogToSaved]
@@ -447,15 +451,20 @@ export function BlogsTab({ onOpenArticle }: BlogsTabProps) {
                           <button
                             type="button"
                             onClick={() => void handleSave(entry)}
+                            disabled={savingId === entry.id}
                             aria-label={isSaved ? 'Saved' : `Save ${entry.title}`}
                             title={isSaved ? 'Saved' : 'Save to library'}
-                            className={`rounded-lg border p-1.5 transition ${
+                            className={`rounded-lg border p-1.5 transition disabled:opacity-50 ${
                               isSaved
                                 ? 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-400'
                                 : 'border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
                             }`}
                           >
-                            <Bookmark className="h-3.5 w-3.5" fill={isSaved ? 'currentColor' : 'none'} />
+                            {savingId === entry.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Bookmark className="h-3.5 w-3.5" fill={isSaved ? 'currentColor' : 'none'} />
+                            )}
                           </button>
                           <button
                             type="button"
@@ -571,15 +580,20 @@ export function BlogsTab({ onOpenArticle }: BlogsTabProps) {
                         <button
                           type="button"
                           onClick={() => void handleSave(link)}
+                          disabled={savingId === link.id}
                           aria-label={isSaved ? 'Saved' : `Save ${link.title}`}
                           title={isSaved ? 'Saved' : 'Save'}
-                          className={`rounded-lg border p-1.5 transition ${
+                          className={`rounded-lg border p-1.5 transition disabled:opacity-50 ${
                             isSaved
                               ? 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-400'
                               : 'border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
                           }`}
                         >
-                          <Bookmark className="h-3.5 w-3.5" fill={isSaved ? 'currentColor' : 'none'} />
+                          {savingId === link.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Bookmark className="h-3.5 w-3.5" fill={isSaved ? 'currentColor' : 'none'} />
+                          )}
                         </button>
                         <button
                           type="button"

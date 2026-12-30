@@ -76,13 +76,16 @@ export function DiscoverTab({ onOpenArticle }: DiscoverTabProps) {
   const undoHideDigestItem = useRssStore((s) => s.undoHideDigestItem);
 
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [feedbackGiven, setFeedbackGiven] = useState<Record<string, RecFeedback>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const [savedToast, setSavedToast] = useState<string | null>(null);
   const [hiddenToast, setHiddenToast] = useState<{
     item: RecommendationItem;
   } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const visibleTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -94,6 +97,9 @@ export function DiscoverTab({ onOpenArticle }: DiscoverTabProps) {
     return () => {
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
+      }
+      if (savedTimerRef.current !== null) {
+        clearTimeout(savedTimerRef.current);
       }
       for (const timer of visibleTimersRef.current.values()) {
         clearTimeout(timer);
@@ -194,15 +200,26 @@ export function DiscoverTab({ onOpenArticle }: DiscoverTabProps) {
     async (item: RecommendationItem) => {
       setActionError(null);
       setOpenMenuId(null);
+      setSavingId(item.id);
       const adapter = getPlatformAdapter();
       try {
         if (item.sourceGroup === 'tdd') {
           await saveDigestItem(adapter, recommendationToDigestItem(item));
         } else {
-          await promoteBlogToSaved(adapter, { id: item.id });
+          await promoteBlogToSaved(adapter, recommendationToBlogEntry(item));
         }
+        if (savedTimerRef.current !== null) {
+          clearTimeout(savedTimerRef.current);
+        }
+        setSavedToast(item.title);
+        savedTimerRef.current = setTimeout(() => {
+          setSavedToast(null);
+          savedTimerRef.current = null;
+        }, 3000);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : `Failed to save ${item.title}`);
+      } finally {
+        setSavingId((curr) => (curr === item.id ? null : curr));
       }
     },
     [promoteBlogToSaved, saveDigestItem]
@@ -215,6 +232,9 @@ export function DiscoverTab({ onOpenArticle }: DiscoverTabProps) {
       const adapter = getPlatformAdapter();
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
+      }
+      if (savedTimerRef.current !== null) {
+        clearTimeout(savedTimerRef.current);
       }
       if (item.sourceGroup === 'tdd') {
         await hideDigestItem(adapter, recommendationToDigestItem(item));
@@ -435,11 +455,16 @@ export function DiscoverTab({ onOpenArticle }: DiscoverTabProps) {
                     <button
                       type="button"
                       onClick={() => void handleSave(item)}
+                      disabled={savingId === item.id}
                       title="Save for later"
                       aria-label={`Save ${item.title}`}
-                      className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-amber-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
+                      className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-amber-600 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
                     >
-                      <Bookmark className="h-4 w-4" />
+                      {savingId === item.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Bookmark className="h-4 w-4" />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -490,6 +515,15 @@ export function DiscoverTab({ onOpenArticle }: DiscoverTabProps) {
               </article>
             );
           })}
+        </div>
+      )}
+
+      {savedToast && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-emerald-700/60 bg-slate-900 px-4 py-2.5 text-xs text-white shadow-lg dark:bg-slate-800"
+        >
+          <span className="max-w-[260px] truncate">Saved “{savedToast}” to Saved</span>
         </div>
       )}
 

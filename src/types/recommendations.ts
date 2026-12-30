@@ -29,6 +29,6 @@ export interface RecommendationsManifest {
   feedbackEventCount: number;
   bucketMetrics: Record<RecBucket, { shown: number; engaged: number }>;
   sourceMetrics: Record<RecSourceGroup, { shown: number; engaged: number }>;
-  activeMix: RecommendationItem[];   // 12 curated items (6 2IIM, 6 tdd.cat)
-  reservePool: RecommendationItem[]; // 30–40 backup items for instant Android refill
+  activeMix: RecommendationItem[];   // 13 curated items (3 2IIM, 10 tdd.cat)
+  reservePool: RecommendationItem[]; // ~40 backup items for instant Android refill
 }

@@ -9,7 +9,11 @@ import type {
 } from '../types/recommendations';
 import type { ArticleState } from '../types/rss';
 
-export const MIX_SIZE = 12;
+export const MIX_SIZE = 13;
+export const DEFAULT_SOURCE_TARGETS: Record<RecSourceGroup, number> = {
+  '2iim': 3,
+  tdd: 10,
+};
 export const IMPRESSION_STORAGE_PREFIX = 'rss_rec_imp_';
 
 export const BUCKET_LABELS: Record<RecBucket, string> = {
@@ -145,7 +149,15 @@ export function buildVisibleMix(
   const domainCounts = new Map<string, number>();
   const clusterCounts = new Map<string, number>();
 
-  const maxPerSource = sourceFilter === 'both' ? Math.ceil(targetSize / 2) : targetSize;
+  const maxPerSource: Record<RecSourceGroup, number> =
+    sourceFilter === 'both'
+      ? targetSize === MIX_SIZE
+        ? DEFAULT_SOURCE_TARGETS
+        : {
+            '2iim': Math.max(1, Math.round(targetSize * (DEFAULT_SOURCE_TARGETS['2iim'] / MIX_SIZE))),
+            tdd: Math.max(1, targetSize - Math.max(1, Math.round(targetSize * (DEFAULT_SOURCE_TARGETS['2iim'] / MIX_SIZE)))),
+          }
+      : { '2iim': targetSize, tdd: targetSize };
   const maxPerDomain = 2;
   const maxPerCluster = 2;
 
@@ -156,9 +168,14 @@ export function buildVisibleMix(
     if (pickedIds.has(item.id)) return false;
     if (strict) {
       if (bucketCounts[item.bucket] >= bucketTargets[item.bucket]) return false;
-      if (sourceCounts[item.sourceGroup] >= maxPerSource) return false;
+      if (sourceCounts[item.sourceGroup] >= maxPerSource[item.sourceGroup]) return false;
       if ((domainCounts.get(item.domain) ?? 0) >= maxPerDomain) return false;
-      if ((clusterCounts.get(item.genreOrCluster) ?? 0) >= maxPerCluster) return false;
+      if (
+        item.genreOrCluster !== 'Tech Digest' &&
+        (clusterCounts.get(item.genreOrCluster) ?? 0) >= maxPerCluster
+      ) {
+        return false;
+      }
     }
     return true;
   };
@@ -169,10 +186,12 @@ export function buildVisibleMix(
     bucketCounts[item.bucket]++;
     sourceCounts[item.sourceGroup]++;
     domainCounts.set(item.domain, (domainCounts.get(item.domain) ?? 0) + 1);
-    clusterCounts.set(item.genreOrCluster, (clusterCounts.get(item.genreOrCluster) ?? 0) + 1);
+    if (item.genreOrCluster !== 'Tech Digest') {
+      clusterCounts.set(item.genreOrCluster, (clusterCounts.get(item.genreOrCluster) ?? 0) + 1);
+    }
   };
 
-  // Pass 1: Respect bucket quotas, source quotas, and domain/cluster caps
+  // Pass 1: Respect bucket quotas, source quotas (3 2IIM / 10 TDD), and domain/cluster caps
   for (const item of ordered) {
     if (picked.length >= targetSize) break;
     if (canAdd(item, true)) {
@@ -180,24 +199,24 @@ export function buildVisibleMix(
     }
   }
 
-  // Pass 2: Relax bucket quota if reserve is thin, still respect source & diversity caps
+  // Pass 2: Relax bucket quota if reserve is thin, still respect source & domain caps
   if (picked.length < targetSize) {
     for (const item of ordered) {
       if (picked.length >= targetSize) break;
       if (pickedIds.has(item.id)) continue;
-      if (sourceCounts[item.sourceGroup] >= maxPerSource) continue;
+      if (sourceCounts[item.sourceGroup] >= maxPerSource[item.sourceGroup]) continue;
       if ((domainCounts.get(item.domain) ?? 0) >= maxPerDomain) continue;
       addItem(item);
     }
   }
 
-  // Pass 3: Fill any remaining slots with eligible items
+  // Pass 3: Fill any remaining slots while respecting source quotas
   if (picked.length < targetSize) {
     for (const item of ordered) {
       if (picked.length >= targetSize) break;
-      if (!pickedIds.has(item.id)) {
-        addItem(item);
-      }
+      if (pickedIds.has(item.id)) continue;
+      if (sourceCounts[item.sourceGroup] >= maxPerSource[item.sourceGroup]) continue;
+      addItem(item);
     }
   }
 

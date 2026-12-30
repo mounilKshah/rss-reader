@@ -105,7 +105,7 @@ export interface RssStoreState {
   clearActiveBlog: () => void;
   promoteBlogToSaved: (
     adapter: PlatformAdapter,
-    entry: Pick<BlogIndexEntry, 'id'>
+    entry: BlogIndexEntry | WeeklyBlogLink | Pick<BlogIndexEntry, 'id'>
   ) => Promise<void>;
   hideBlog: (adapter: PlatformAdapter, id: string) => Promise<void>;
   undoHideBlog: (adapter: PlatformAdapter, id: string) => Promise<void>;
@@ -724,12 +724,15 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
     }
   },
   openBlog: async (adapter, entry) => {
-    const [{ appendStateEvent }, { fetchOrLoadBlogContent, IIM_BLOGS_FEED_ID }] =
+    const [{ appendStateEvent }, { blogContentToArticle, fetchOrLoadBlogContent, IIM_BLOGS_FEED_ID }] =
       await Promise.all([
         import('../services/stateManager'),
         import('../services/iimBlogsService'),
       ]);
     const content = await fetchOrLoadBlogContent(adapter, entry);
+    const article = blogContentToArticle(content);
+    await adapter.writeTextFile(`articles/${article.id}.json`, JSON.stringify(article));
+    get().upsertArticles([article]);
     set({ activeBlogContent: content });
     const currentPct = get().articleStates[entry.id]?.readPercentage ?? 0;
     if (currentPct <= 0) {
@@ -746,14 +749,51 @@ export const useRssStore = create<RssStoreState>((set, get) => ({
   },
   clearActiveBlog: () => set({ activeBlogContent: null }),
   promoteBlogToSaved: async (adapter, entry) => {
-    const [{ appendStateEvent }, { IIM_BLOGS_FEED_ID }] = await Promise.all([
+    const [
+      { appendStateEvent },
+      { blogContentToArticle, fetchOrLoadBlogContent, IIM_BLOGS_FEED_ID },
+    ] = await Promise.all([
       import('../services/stateManager'),
       import('../services/iimBlogsService'),
     ]);
+
+    const existing = get().articles.find((a) => a.id === entry.id);
+    let feedId = existing?.feedId || IIM_BLOGS_FEED_ID;
+
+    if (!existing) {
+      let target: BlogIndexEntry | WeeklyBlogLink | null =
+        'url' in entry && typeof entry.url === 'string' && entry.url.length > 0 ? entry : null;
+
+      if (!target) {
+        target =
+          get().blogsIndex.find((b) => b.id === entry.id) ??
+          get()
+            .weeklyBlogPosts.flatMap((p) => p.links)
+            .find((l) => l.id === entry.id) ??
+          null;
+      }
+
+      if (target) {
+        const content = await fetchOrLoadBlogContent(adapter, target);
+        const article = blogContentToArticle(content);
+        await adapter.writeTextFile(`articles/${article.id}.json`, JSON.stringify(article));
+        get().upsertArticles([article]);
+        feedId = article.feedId || IIM_BLOGS_FEED_ID;
+      } else {
+        const cached = await adapter.readBlogItem(entry.id);
+        if (cached) {
+          const article = blogContentToArticle(cached);
+          await adapter.writeTextFile(`articles/${article.id}.json`, JSON.stringify(article));
+          get().upsertArticles([article]);
+          feedId = article.feedId || IIM_BLOGS_FEED_ID;
+        }
+      }
+    }
+
     await appendStateEvent(adapter, {
       itemId: entry.id,
       articleId: entry.id,
-      feedId: IIM_BLOGS_FEED_ID,
+      feedId,
       isSaved: true,
       isDeleted: false,
       ts: Date.now(),

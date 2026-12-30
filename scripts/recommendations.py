@@ -35,8 +35,8 @@ except ImportError:  # pragma: no cover - graceful error message for CLI
 
 MODEL_NAME = "BAAI/bge-base-en-v1.5"
 MANIFEST_VERSION = 1
-ACTIVE_MIX_SIZE = 12
-RESERVE_POOL_SIZE = 36
+ACTIVE_MIX_SIZE = 13
+RESERVE_POOL_SIZE = 40
 TDD_RETENTION_DAYS = 14
 PCA_DIMS = 12
 LINUCB_LAMBDA = 1.0
@@ -48,8 +48,10 @@ MAX_PER_CLUSTER = 2
 MAX_PER_DOMAIN = 2
 WORDS_PER_MINUTE = 220.0
 
-BUCKET_TARGETS_ACTIVE = {"core": 5, "adjacent": 4, "explore": 3}  # ~40/35/25% of 12
-BUCKET_TARGETS_RESERVE = {"core": 14, "adjacent": 13, "explore": 9}
+SOURCE_TARGETS_ACTIVE = {"2iim": 3, "tdd": 10}
+SOURCE_TARGETS_RESERVE = {"2iim": 10, "tdd": 30}
+BUCKET_TARGETS_ACTIVE = {"core": 5, "adjacent": 5, "explore": 3}
+BUCKET_TARGETS_RESERVE = {"core": 14, "adjacent": 14, "explore": 12}
 
 
 @dataclass
@@ -532,6 +534,7 @@ def select_mmr_mix(
     embeddings: Any,
     id_to_row: Dict[str, int],
     target_buckets: Dict[str, int],
+    target_sources: Dict[str, int],
     target_size: int,
     exclude_ids: Optional[set[str]] = None,
 ) -> List[Dict[str, Any]]:
@@ -543,7 +546,6 @@ def select_mmr_mix(
     source_counts = {"2iim": 0, "tdd": 0}
     cluster_counts: Dict[str, int] = {}
     domain_counts: Dict[str, int] = {}
-    max_per_source = math.ceil(target_size / 2)
 
     pool = [entry for entry in scored_items if entry["item"].id not in excluded]
 
@@ -559,9 +561,13 @@ def select_mmr_mix(
             bucket = entry["bucket"]
             if bucket_counts[bucket] >= target_buckets[bucket]:
                 continue
-            if source_counts[item.source_group] >= max_per_source:
+            if source_counts[item.source_group] >= target_sources[item.source_group]:
                 continue
-            if cluster_counts.get(item.genre_or_cluster, 0) >= MAX_PER_CLUSTER:
+            # All tdd.cat items share the generic "Tech Digest" label; use domain cap for them instead
+            if (
+                item.genre_or_cluster != "Tech Digest"
+                and cluster_counts.get(item.genre_or_cluster, 0) >= MAX_PER_CLUSTER
+            ):
                 continue
             if domain_counts.get(item.domain, 0) >= MAX_PER_DOMAIN:
                 continue
@@ -583,10 +589,11 @@ def select_mmr_mix(
         picked_vecs.append(embeddings[id_to_row[item.id]])
         bucket_counts[best_bucket] += 1  # type: ignore[index]
         source_counts[item.source_group] += 1
-        cluster_counts[item.genre_or_cluster] = cluster_counts.get(item.genre_or_cluster, 0) + 1
+        if item.genre_or_cluster != "Tech Digest":
+            cluster_counts[item.genre_or_cluster] = cluster_counts.get(item.genre_or_cluster, 0) + 1
         domain_counts[item.domain] = domain_counts.get(item.domain, 0) + 1
 
-    # Fallback fill if strict quotas leave empty slots
+    # Pass 2: relax bucket quota but keep source quotas & domain cap
     if len(picked) < target_size:
         for entry in sorted(pool, key=lambda e: e["ucb_score"], reverse=True):
             if len(picked) >= target_size:
@@ -594,8 +601,28 @@ def select_mmr_mix(
             item = entry["item"]
             if item.id in picked_ids:
                 continue
+            if source_counts[item.source_group] >= target_sources[item.source_group]:
+                continue
+            if domain_counts.get(item.domain, 0) >= MAX_PER_DOMAIN:
+                continue
             picked.append(entry)
             picked_ids.add(item.id)
+            source_counts[item.source_group] += 1
+            domain_counts[item.domain] = domain_counts.get(item.domain, 0) + 1
+
+    # Pass 3: fill any remaining slots while still preferring under-filled source quotas
+    if len(picked) < target_size:
+        for entry in sorted(pool, key=lambda e: e["ucb_score"], reverse=True):
+            if len(picked) >= target_size:
+                break
+            item = entry["item"]
+            if item.id in picked_ids:
+                continue
+            if source_counts[item.source_group] >= target_sources[item.source_group]:
+                continue
+            picked.append(entry)
+            picked_ids.add(item.id)
+            source_counts[item.source_group] += 1
 
     return picked
 
@@ -775,24 +802,30 @@ def run_pipeline(
         alpha_c, beta_c = cluster_beta.get(item.genre_or_cluster, [1.0, 1.0])
         thompson = float(rng.beta(max(0.5, alpha_c), max(0.5, beta_c)))
 
-        # Assign bucket based on percentile bands
+        # Assign bucket based on percentile bands (with cold-start diversity spread)
         goldilocks = math.exp(-0.5 * ((best_pos - mu_adj) / sigma_adj) ** 2)
-        if best_pos >= pct["p85"] or (not centroids and item.source_type == "tdd-digest"):
+        if not centroids:
+            bucket_roll = int(hashlib.blake2b(item.id.encode("utf-8"), digest_size=2).hexdigest(), 16) % 10
+            if bucket_roll < 4:
+                bucket = "core"
+                bucket_score = ucb_score + 0.3
+                reason = f"Fresh pick from {item.domain}"
+            elif bucket_roll < 7:
+                bucket = "adjacent"
+                bucket_score = ucb_score + 0.25
+                reason = f"Worth exploring from {item.domain}"
+            else:
+                bucket = "explore"
+                bucket_score = ucb_score + 0.45 * thompson
+                reason = f"Something new from {item.domain}"
+        elif best_pos >= pct["p85"]:
             bucket = "core"
             bucket_score = ucb_score + 0.5 * best_pos
-            reason = (
-                f"Matches your interest in {best_cluster}"
-                if best_cluster
-                else f"Fresh pick from {item.domain}"
-            )
+            reason = f"Matches your interest in {best_cluster}"
         elif (pct["p60"] <= best_pos < pct["p85"]) and item.genre_or_cluster != best_cluster:
             bucket = "adjacent"
             bucket_score = ucb_score + 0.4 * goldilocks + 0.2 * second_pos
-            reason = (
-                f"Bridges {best_cluster} & {item.genre_or_cluster}"
-                if best_cluster
-                else f"Related reading from {item.genre_or_cluster}"
-            )
+            reason = f"Bridges {best_cluster} & {item.genre_or_cluster}"
         else:
             bucket = "explore"
             bucket_score = ucb_score + 0.45 * thompson
@@ -809,7 +842,12 @@ def run_pipeline(
         )
 
     active_entries = select_mmr_mix(
-        scored_entries, embeddings, id_to_row, BUCKET_TARGETS_ACTIVE, ACTIVE_MIX_SIZE
+        scored_entries,
+        embeddings,
+        id_to_row,
+        BUCKET_TARGETS_ACTIVE,
+        SOURCE_TARGETS_ACTIVE,
+        ACTIVE_MIX_SIZE,
     )
     active_ids = {e["item"].id for e in active_entries}
     reserve_entries = select_mmr_mix(
@@ -817,6 +855,7 @@ def run_pipeline(
         embeddings,
         id_to_row,
         BUCKET_TARGETS_RESERVE,
+        SOURCE_TARGETS_RESERVE,
         RESERVE_POOL_SIZE,
         exclude_ids=active_ids,
     )

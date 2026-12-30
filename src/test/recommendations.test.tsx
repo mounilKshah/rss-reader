@@ -232,4 +232,43 @@ describe('DiscoverTab & DashboardView integration', () => {
     expect(screen.getByText('Source Balance')).toBeInTheDocument();
     expect(screen.getByText('6/10 (60%)')).toBeInTheDocument();
   });
+
+  it('persists 2IIM blog to articles/ and marks In Progress on openBlog, and Saved on promoteBlogToSaved', async () => {
+    const adapter = getPlatformAdapter();
+    const blogEntry = {
+      id: 'blog-journey-1',
+      title: 'Journey Blog One',
+      url: 'https://aeon.co/essays/journey-one',
+      domain: 'aeon.co',
+      author: 'Test Author',
+      summary: 'Summary text',
+      wordCount: 900,
+      genre: 'Philosophy',
+      sourcePostUrl: 'https://online.2iim.com/cat-exam/blogs/philosophy/',
+      fetchedViaFreedium: false,
+      fetchedAt: Date.now(),
+    };
+    await adapter.writeBlogItemAtomic(blogEntry.id, {
+      id: blogEntry.id,
+      title: blogEntry.title,
+      url: blogEntry.url,
+      author: blogEntry.author,
+      sourceName: '2IIM Blogs — Philosophy',
+      contentHtml: '<article><p>Cached body content for reading journey test.</p></article>',
+      wordCount: blogEntry.wordCount,
+      fetchedAt: blogEntry.fetchedAt,
+    });
+
+    await useRssStore.getState().openBlog(adapter, blogEntry);
+
+    expect(useRssStore.getState().articles.some((a) => a.id === blogEntry.id)).toBe(true);
+    expect(useRssStore.getState().articleStates[blogEntry.id]?.readPercentage).toBe(1);
+    expect(await adapter.readTextFile(`articles/${blogEntry.id}.json`)).not.toBeNull();
+
+    // Reset articles in memory to verify promoteBlogToSaved materializes from cached blog item too
+    useRssStore.getState().reset();
+    await useRssStore.getState().promoteBlogToSaved(adapter, blogEntry);
+    expect(useRssStore.getState().articles.some((a) => a.id === blogEntry.id)).toBe(true);
+    expect(useRssStore.getState().articleStates[blogEntry.id]?.isSaved).toBe(true);
+  });
 });
